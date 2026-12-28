@@ -1,0 +1,31 @@
+# Cloudflare Workers config for the Deep Cut backend.
+#
+# Deploy with:  wrangler deploy        (or double-click deploy.bat)
+# Local dev:    wrangler dev
+#
+# Before the first deploy, do these once:
+#   1. `wrangler kv namespace create PUZZLES` and paste the id below
+#   2. `wrangler kv namespace create STATS`   and paste the id below
+
+name = "deepcut1"
+main = "src/worker.js"
+compatibility_date = "2026-12-01"
+
+routes = [
+  { pattern = "deepcut1.randomthingsthatarecool.dev/*", zone_name = "randomthingsthatarecool.dev" }
+]
+
+# Serve the scraped front end from ./public.
+[assets]
+directory = "./public"
+binding = "ASSETS"
+
+# Today's puzzle lives here, keyed by date (YYYY-MM-DD).
+[[kv_namespaces]]
+binding = "PUZZLES"
+id = "a6b604e82d114260a7b6f73071ec02fe"
+
+# Your play history, keyed by date.
+[[kv_namespaces]]
+binding = "STATS"
+id = "3b7814f53c4748c0bb6f633ad17775ff"

@@ -1,0 +1,98 @@
+{
+  "date": "2026-12-28",
+  "revision": "1",
+  "prompts": [
+    {
+      "id": "p1",
+      "text": "A tool used for digging",
+      "answers": {
+        "shovel":   0.05,
+        "spade":    0.08,
+        "pick":     0.20,
+        "trowel":   0.30,
+        "mattock":  0.60,
+        "auger":    0.80,
+        "dibber":   0.95
+      }
+    },
+    {
+      "id": "p2",
+      "text": "An animal that lives underground",
+      "answers": {
+        "mole":     0.05,
+        "worm":     0.08,
+        "rabbit":   0.15,
+        "badger":   0.30,
+        "gopher":   0.35,
+        "aardvark": 0.70,
+        "pangolin": 0.90
+      }
+    },
+    {
+      "id": "p3",
+      "text": "A word meaning 'to uncover'",
+      "answers": {
+        "reveal":    0.05,
+        "expose":    0.10,
+        "dig":       0.15,
+        "unearth":   0.25,
+        "excavate":  0.40,
+        "exhume":    0.75,
+        "disinter":  0.95
+      }
+    },
+    {
+      "id": "p4",
+      "text": "Something you find in a mine",
+      "answers": {
+        "gold":     0.05,
+        "coal":     0.08,
+        "iron":     0.10,
+        "silver":   0.15,
+        "copper":   0.20,
+        "cobalt":   0.60,
+        "tungsten": 0.85
+      }
+    },
+    {
+      "id": "p5",
+      "text": "A deep place",
+      "answers": {
+        "ocean":   0.05,
+        "cave":    0.10,
+        "well":    0.15,
+        "canyon":  0.25,
+        "trench":  0.40,
+        "chasm":   0.65,
+        "abyss":   0.70
+      }
+    },
+    {
+      "id": "p6",
+      "text": "A root vegetable",
+      "answers": {
+        "potato":  0.05,
+        "carrot":  0.05,
+        "onion":   0.10,
+        "beet":    0.20,
+        "radish":  0.25,
+        "turnip":  0.35,
+        "parsnip": 0.55,
+        "salsify": 0.90
+      }
+    },
+    {
+      "id": "p7",
+      "text": "A hidden meaning",
+      "answers": {
+        "secret":     0.05,
+        "clue":       0.10,
+        "hint":       0.12,
+        "subtext":    0.40,
+        "innuendo":   0.60,
+        "allegory":   0.75,
+        "symbolism":  0.45
+      }
+    }
+  ]
+}

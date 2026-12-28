@@ -1,20 +1,16 @@
-# Apply this patch — minimal, surgical
+# Apply this patch — wires up unlimited/classic properly
 
-Two files to drop into your live repo, nothing else:
+Drop into your live repo:
 
     deepcut-backend/src/worker.js       <- replace
-    deepcut-backend/wrangler.toml       <- replace
 
-**DO NOT** replace or delete anything under `deepcut-backend/data/` — your
-3.77 MB bank is there and it's the source of truth.
+**DO NOT** touch anything else. wrangler.toml stays as-is.
 
 Then:
 
     cd C:\Users\sigma\Downloads\deepcut-backend
-    git add src/worker.js wrangler.toml
-    git commit -m "wire up archive, packs, more endpoints"
+    git add .
+    git commit -m "wire up dive/catalog endpoints for unlimited and archive"
     git push
-
-Then deploy:
-
-    deploy.bat
+    cd deepcut-backend
+    wrangler deploy

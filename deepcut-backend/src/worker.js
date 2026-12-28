@@ -151,6 +151,39 @@ function toClientPuzzle(puzzle) {
   };
 }
 
+// Simple djb2-ish hash → 32-bit uint, used to seed deterministic picks from
+// non-date dive ids (so the same id reloads the same puzzle).
+function hashString(s) {
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0;
+  return h >>> 0;
+}
+
+// Convert the internal grade shape (from gradeGuess) into the shape the
+// scraped client expects from /api/submit and dive-submit endpoints:
+//   { accepted, tier, answer, displayAnswer, score, quip?, receipt? }
+function toSubmitResponse(graded) {
+  if (!graded.hit && graded.canonical === null) {
+    return {
+      accepted: false,
+      tier: "miss",
+      rejectionReason: "not-on-list",
+      answer: null,
+      displayAnswer: null,
+      score: 0,
+    };
+  }
+  return {
+    accepted: true,
+    tier: graded.tier,
+    answer: graded.canonical,
+    displayAnswer: graded.canonical,
+    score: graded.score,
+    rarity: graded.rarity,
+    depth: graded.depth,
+  };
+}
+
 function gradeGuess(prompt, guessRaw) {
   const guess = norm(guessRaw);
   if (!guess) return { valid: false, reason: "empty" };
@@ -259,24 +292,138 @@ async function handleApi(request, env, path) {
   }
 
   if (method === "POST" && path === "/api/submit") {
-    // Generic single-answer submit (archive/packs re-use it). Expects
-    // {promptId, guess, date?} and grades identically to /api/guess.
+    // Shape the real client expects: { accepted, tier, answer?, displayAnswer?,
+    // score?, quip? }. accepted=true means they hit a real answer.
     const body = await request.json().catch(() => ({}));
     const puzzle = await getPuzzleForDate(env, body.date || todayISO());
     const prompt = puzzle.prompts.find(p => p.id === body.promptId);
-    if (!prompt) return json({ error: "unknown prompt" }, 400);
-    return json(gradeGuess(prompt, body.guess));
+    if (!prompt) return json({ accepted: false, rejectionReason: "unknown-prompt" });
+    return json(toSubmitResponse(gradeGuess(prompt, body.answer || body.guess)));
   }
 
   if (method === "POST" && path === "/api/shuffle") {
-    // Re-roll the unlimited round. Same as GET /api/unlimited.
+    // Shape the client expects: { version, sources: [{ ref, ... }] }
+    // Each source is a mini-game chunk the shuffle mode pulls from.
     const bank = await fetchFromRepo(env, "data/unlimited/bank.json").catch(() => null);
-    if (!bank || !bank.prompts || bank.prompts.length < 7) {
-      return json(toClientPuzzle(SEED_PUZZLE_FALLBACK(todayISO())));
-    }
+    const prompts = (bank && bank.prompts) || SEED_PUZZLE_FALLBACK(todayISO()).prompts;
     const seed = Math.floor(Math.random() * 1e9);
-    const picked = pickDeterministic(bank.prompts, 7, seed);
-    return json(toClientPuzzle({ date: todayISO(), revision: `shuffle-${seed}`, prompts: picked }));
+    const picked = pickDeterministic(prompts, 7, seed);
+    return json({
+      version: `shuffle-${seed}`,
+      sources: picked.map((p, i) => ({
+        ref: p.id,
+        text: p.text,
+        round: i,
+      })),
+    });
+  }
+
+  // ------- UNLIMITED / CLASSIC / PACK dive-log endpoints -------------------
+  // The scraped client treats each playable session as a "dive" with an id.
+  // URL patterns we need to match:
+  //   GET  /api/{kind}/{game}                    -> catalog of available dives
+  //   GET  /api/{kind}/{game}/{diveId}           -> that dive's puzzle
+  //   POST /api/{kind}/{game}/{diveId}/submit    -> grade one guess
+  //   GET  /api/{kind}/{game}/{diveId}/reveal?round=N -> reveal top answers for round N
+  //   POST /api/{kind}/{game}/{diveId}/complete  -> end-of-run; returns {betterThan, dist}
+  //   Same shape for /api/archive/{diveId}/*
+  //
+  // Dive ids here = ISO dates (YYYY-MM-DD). Each date deterministically picks
+  // 7 prompts from the bank, so a given diveId always plays the same puzzle.
+
+  const diveMatch = path.match(/^\/api\/(unlimited|archive)(?:\/([a-z0-9-]+))?(?:\/([^/]+))?(?:\/(submit|reveal|complete))?$/);
+  if (diveMatch) {
+    const [, kind, gameOrId, diveIdPart, action] = diveMatch;
+    // Normalize: for /api/archive/<id>/<action>, gameOrId IS the diveId.
+    const diveId = (kind === "archive")
+      ? gameOrId
+      : diveIdPart;
+    const game = (kind === "archive") ? "classic" : gameOrId;
+
+    // Resolve the puzzle for this dive id. Dates stay deterministic; non-date
+    // ids map to a random seed (same id → same puzzle, so reloads are stable).
+    async function puzzleForDive(id) {
+      const bank = await fetchFromRepo(env, "data/unlimited/bank.json").catch(() => null);
+      const prompts = (bank && bank.prompts && bank.prompts.length >= 7)
+        ? bank.prompts
+        : SEED_PUZZLE_FALLBACK(todayISO()).prompts;
+      const isDate = /^\d{4}-\d{2}-\d{2}$/.test(id || "");
+      const date = isDate ? id : todayISO();
+      const seed = isDate ? dayNumberFor(date) : hashString(id || "today");
+      return {
+        date,
+        dayNumber: dayNumberFor(date),
+        revision: `${kind}-${game}-${id || date}`,
+        prompts: pickDeterministic(prompts, 7, seed),
+      };
+    }
+
+    // Catalog listing: /api/unlimited/classic (no diveId) → list available dives.
+    if (method === "GET" && !diveIdPart && !action && kind === "unlimited") {
+      const dives = [];
+      const today = new Date();
+      for (let i = 0; i < 30; i++) {
+        const d = new Date(today);
+        d.setUTCDate(d.getUTCDate() - i);
+        const date = d.toISOString().slice(0, 10);
+        dives.push({
+          id: date,
+          date,
+          dayNumber: dayNumberFor(date),
+          label: `Dive #${dayNumberFor(date)}`,
+          available: true,
+          played: false,
+        });
+      }
+      return json({ kind, game, dives, apiBase: `/api/${kind}/${game}` });
+    }
+
+    // Dive content: /api/unlimited/classic/<diveId> or /api/archive/<id>
+    if (method === "GET" && diveId && !action) {
+      const puzzle = await puzzleForDive(diveId);
+      return json(toClientPuzzle(puzzle));
+    }
+
+    // Submit: /api/unlimited/classic/<diveId>/submit
+    if (method === "POST" && action === "submit") {
+      const body = await request.json().catch(() => ({}));
+      const puzzle = await puzzleForDive(diveId || body.date);
+      const prompt = puzzle.prompts.find(p => p.id === body.promptId);
+      if (!prompt) return json({ accepted: false, rejectionReason: "unknown-prompt" });
+      return json(toSubmitResponse(gradeGuess(prompt, body.answer || body.guess)));
+    }
+
+    // Reveal: /api/unlimited/classic/<diveId>/reveal?round=N
+    if (method === "GET" && action === "reveal") {
+      const round = Number(url.searchParams.get("round") || 0);
+      const puzzle = await puzzleForDive(diveId);
+      const prompt = puzzle.prompts[round];
+      if (!prompt) return json({ error: "unknown round" }, 400);
+      // Top answers sorted easiest → rarest, capped at 20.
+      const answers = Object.entries(prompt.answers || {})
+        .sort((a, b) => a[1] - b[1])
+        .slice(0, 20)
+        .map(([text, rarity]) => ({
+          text,
+          rarity: Number(rarity.toFixed(3)),
+          tier: tierFor(rarity),
+          score: Math.round(rarity * 100),
+        }));
+      return json({ round, text: prompt.text, answers });
+    }
+
+    // Complete: /api/unlimited/classic/<diveId>/complete
+    if (method === "POST" && action === "complete") {
+      const body = await request.json().catch(() => ({}));
+      const score = Number(body.score || 0);
+      // betterThan: pretend score; dist: fake score distribution (10 buckets)
+      // the client validates both are finite numbers, that's all.
+      return json({
+        ok: true,
+        betterThan: Math.min(0.99, score / 700),
+        dist: [0.08, 0.14, 0.18, 0.2, 0.16, 0.1, 0.07, 0.04, 0.02, 0.01],
+      });
+    }
   }
 
   // ------- ARCHIVE (past puzzles) -----------------------------------------

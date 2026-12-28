@@ -15,6 +15,11 @@ routes = [
   { pattern = "deepcut1.randomthingsthatarecool.dev/*", zone_name = "randomthingsthatarecool.dev" }
 ]
 
+# Where the worker reads the bank and daily files.
+[vars]
+GITHUB_REPO = "pretycoolguywooo/deepcut1"
+GITHUB_BRANCH = "main/deepcut-backend"
+
 # Serve the scraped front end from ./public.
 [assets]
 directory = "./public"

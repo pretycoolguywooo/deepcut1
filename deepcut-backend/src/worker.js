@@ -15,7 +15,12 @@
 
 import BANK from "../data/unlimited/bank.json";
 
-const BANK_URL = "https://raw.githubusercontent.com/pretycoolguywooo/deepcut1/main/deepcut-backend/data/unlimited/bank.json";
+// GITHUB_BRANCH carries the folder too, so the address is repo/branch/data/...
+function repoUrl(env, path) {
+  const repo = env.GITHUB_REPO || "pretycoolguywooo/deepcut1";
+  const branch = env.GITHUB_BRANCH || "main/deepcut-backend";
+  return `https://raw.githubusercontent.com/${repo}/${branch}/${path}`;
+}
 const BANK_REFRESH_MS = 5 * 60 * 1000;
 
 function indexBank(bank) {
@@ -26,10 +31,10 @@ function indexBank(bank) {
 let bankCache = indexBank(BANK);
 let bankCheckedAt = 0;
 
-async function loadBank() {
+async function loadBank(env) {
   if (Date.now() - bankCheckedAt < BANK_REFRESH_MS) return bankCache;
   try {
-    const res = await fetch(BANK_URL, { cf: { cacheTtl: 300, cacheEverything: true } });
+    const res = await fetch(repoUrl(env, "data/unlimited/bank.json"), { cf: { cacheTtl: 300, cacheEverything: true } });
     if (!res.ok) throw new Error(`bank fetch ${res.status}`);
     const fresh = indexBank(await res.json());
     if (fresh.prompts.length) bankCache = fresh;
@@ -83,8 +88,23 @@ function hash(str) {
   return h >>> 0;
 }
 
-async function bankDaily(date) {
-  const bank = await loadBank();
+// A hand-written data/daily/DATE.json in the repo, if there is one.
+async function repoDaily(env, date) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+  try {
+    const res = await fetch(repoUrl(env, `data/daily/${date}.json`), {
+      cf: { cacheTtl: 60, cacheEverything: true },
+    });
+    if (!res.ok) return null;
+    const puzzle = await res.json();
+    return puzzle.prompts?.length ? puzzle : null;
+  } catch {
+    return null;
+  }
+}
+
+async function bankDaily(env, date) {
+  const bank = await loadBank(env);
   if (bank.prompts.length < ROUNDS_PER_DAY) return null;
   const prompts = bank.prompts
     .map(p => [hash(date + ":" + p.id), p])
@@ -94,8 +114,8 @@ async function bankDaily(date) {
   return { date, revision: "bank", prompts };
 }
 
-async function randomPrompts(n) {
-  const pool = (await loadBank()).prompts.slice();
+async function randomPrompts(env, n) {
+  const pool = (await loadBank(env)).prompts.slice();
   const count = Math.min(n, pool.length);
   for (let i = 0; i < count; i++) {
     const j = i + Math.floor(Math.random() * (pool.length - i));
@@ -128,7 +148,9 @@ async function getPuzzleForDate(env, date) {
     const raw = await env.PUZZLES.get(date);
     if (raw) return JSON.parse(raw);
   }
-  const picked = await bankDaily(date);
+  const written = await repoDaily(env, date);
+  if (written) return written;
+  const picked = await bankDaily(env, date);
   if (picked) {
     if (env.PUZZLES && date === todayISO()) {
       await env.PUZZLES.put(date, JSON.stringify(picked));
@@ -297,7 +319,7 @@ async function handleApi(request, env, path) {
   }
 
   if (method === "GET" && path === "/api/unlimited") {
-    const prompts = await randomPrompts(ROUNDS_PER_DAY);
+    const prompts = await randomPrompts(env, ROUNDS_PER_DAY);
     return json({
       prompts: prompts.map(p => ({ id: p.id, text: p.text })),
       answerMs: ANSWER_MS,
@@ -306,10 +328,11 @@ async function handleApi(request, env, path) {
 
   if (method === "POST" && path === "/api/guess") {
     const body = await request.json().catch(() => ({}));
-    let prompt = body.mode === "unlimited" ? (await loadBank()).byId.get(body.promptId) : null;
+    let prompt = body.mode === "unlimited" ? (await loadBank(env)).byId.get(body.promptId) : null;
     if (!prompt && body.mode !== "unlimited") {
       const puzzle = await getPuzzleForDate(env, body.date || todayISO());
-      prompt = puzzle.prompts.find(p => p.id === body.promptId);
+      prompt = puzzle.prompts.find(p => p.id === body.promptId)
+        || (await loadBank(env)).byId.get(body.promptId);
     }
     if (!prompt) return json({ error: "unknown prompt" }, 400);
     return json(await applyLiveRarity(request, env, prompt, gradeGuess(prompt, body.guess)));

@@ -197,6 +197,69 @@ async function readStats(env, date) {
 }
 
 // ---------------------------------------------------------------------------
+// Live rarity. Every bank answer counts the different players who have given
+// it: the more players, the lower its rarity. "only" is true while exactly one
+// player has ever given that answer. A Durable Object per prompt keeps the
+// counts exact when people answer at the same time.
+
+const RARITY_HALF_LIFE = 20; // this many other players halves the rarity
+
+export class AnswerCounts {
+  constructor(state) {
+    this.storage = state.storage;
+  }
+
+  async fetch(request) {
+    const { answer, player } = await request.json();
+    const seenKey = `seen:${answer}:${player}`;
+    const countKey = `count:${answer}`;
+    let count = (await this.storage.get(countKey)) || 0;
+    const seen = await this.storage.get(seenKey);
+    if (!seen) {
+      count += 1;
+      await this.storage.put({ [seenKey]: 1, [countKey]: count });
+    }
+    return Response.json({ count });
+  }
+}
+
+// An anonymous id per player and prompt, so repeats by one person count once.
+// The raw IP address is never stored.
+async function playerId(request, promptId) {
+  const who = request.headers.get("cf-connecting-ip") || "unknown";
+  const bytes = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(`${promptId}|${who}`),
+  );
+  return [...new Uint8Array(bytes)].slice(0, 16)
+    .map(b => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function applyLiveRarity(request, env, prompt, result) {
+  if (!env.COUNTS || !result.canonical) return result;
+  const stub = env.COUNTS.get(env.COUNTS.idFromName(prompt.id + "|" + prompt.text));
+  const res = await stub.fetch("https://counts/add", {
+    method: "POST",
+    body: JSON.stringify({
+      answer: norm(result.canonical),
+      player: await playerId(request, prompt.id),
+    }),
+  });
+  const { count } = await res.json();
+  const base = prompt.answers[result.canonical];
+  const rarity = base * RARITY_HALF_LIFE / (RARITY_HALF_LIFE + count - 1);
+  return {
+    ...result,
+    rarity: Number(rarity.toFixed(3)),
+    tier: tierFor(rarity),
+    depth: Math.round(rarity * 100),
+    score: Math.round(rarity * (MAX_DAY_SCORE / ROUNDS_PER_DAY)),
+    players: count,
+    only: count === 1,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // API routing.
 
 async function handleApi(request, env, path) {
@@ -225,7 +288,7 @@ async function handleApi(request, env, path) {
       prompt = puzzle.prompts.find(p => p.id === body.promptId);
     }
     if (!prompt) return json({ error: "unknown prompt" }, 400);
-    return json(gradeGuess(prompt, body.guess));
+    return json(await applyLiveRarity(request, env, prompt, gradeGuess(prompt, body.guess)));
   }
 
   if (method === "POST" && path === "/api/today/complete") {

@@ -29,3 +29,12 @@ id = "a6b604e82d114260a7b6f73071ec02fe"
 [[kv_namespaces]]
 binding = "STATS"
 id = "3b7814f53c4748c0bb6f633ad17775ff"
+
+# How many different players have given each answer.
+[[durable_objects.bindings]]
+name = "COUNTS"
+class_name = "AnswerCounts"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["AnswerCounts"]

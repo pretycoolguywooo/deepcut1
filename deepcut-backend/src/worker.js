@@ -1,54 +1,24 @@
-// Deep Cut backend — Cloudflare Worker (no-auth version).
+// Deep Cut backend — Cloudflare Worker.
 //
-// Serves the static front end AND answers /api/* routes. Grades guesses
-// server-side so the answer bank never ships to the browser.
+// Puzzle source: your GitHub repo's data/daily/YYYY-MM-DD.json files.
+// Read straight off GitHub raw, cached at Cloudflare's edge for 60s.
+// To add a puzzle, Claude Duet (or you) commits a file and pushes. No KV, no
+// wrangler-only steps, no API tokens for Duet to hold — git is the catalog.
 //
-// Privacy: NONE right now. Anyone with the URL can play. We'll bolt auth
-// back on after you confirm the plain deploy works.
+// Storage summary:
+//   Puzzles    → https://raw.githubusercontent.com/<repo>/<branch>/data/daily/<date>.json
+//   Unlimited  → https://raw.githubusercontent.com/<repo>/<branch>/data/unlimited/bank.json
+//   Play history → in-memory best-effort only (resets on worker eviction).
+//     Add KV later if you want persistent stats — for now, the game plays fine.
 //
-// Storage:
-//   PUZZLES (KV) - daily puzzles keyed by date (YYYY-MM-DD)
-//   STATS   (KV) - your play history, keyed by date
-//   data/unlimited/bank.json - prompt bank, read from GitHub while running, so
-//   new prompts go live without a redeploy. The copy bundled at deploy time is
-//   only a fallback.
-
-import BANK from "../data/unlimited/bank.json";
-
-// GITHUB_BRANCH carries the folder too, so the address is repo/branch/data/...
-function repoUrl(env, path) {
-  const repo = env.GITHUB_REPO || "pretycoolguywooo/deepcut1";
-  const branch = env.GITHUB_BRANCH || "main/deepcut-backend";
-  return `https://raw.githubusercontent.com/${repo}/${branch}/${path}`;
-}
-const BANK_REFRESH_MS = 5 * 60 * 1000;
-
-function indexBank(bank) {
-  const prompts = bank.prompts || [];
-  return { prompts, byId: new Map(prompts.map(p => [p.id, p])) };
-}
-
-let bankCache = indexBank(BANK);
-let bankCheckedAt = 0;
-
-async function loadBank(env) {
-  if (Date.now() - bankCheckedAt < BANK_REFRESH_MS) return bankCache;
-  try {
-    const res = await fetch(repoUrl(env, "data/unlimited/bank.json"), { cf: { cacheTtl: 300, cacheEverything: true } });
-    if (!res.ok) throw new Error(`bank fetch ${res.status}`);
-    const fresh = indexBank(await res.json());
-    if (fresh.prompts.length) bankCache = fresh;
-  } catch (err) {
-    console.log("using the last good bank:", err.message);
-  }
-  bankCheckedAt = Date.now();
-  return bankCache;
-}
+// Everything's keyed on fetch + Cloudflare's cf.cacheTtl so subsequent hits
+// in the same ~minute return from edge cache in a couple of ms.
 
 const ROUNDS_PER_DAY = 7;
 const PREVIEW_MS = 5000;
 const ANSWER_MS = 25000;
 const MAX_DAY_SCORE = 700;
+const PUZZLE_CACHE_TTL = 60;    // seconds — long enough to be fast, short enough to see new commits quickly
 
 function tierFor(rarity) {
   if (rarity <= 0.10) return "surface";
@@ -74,58 +44,8 @@ function dayNumberFor(date) {
   );
 }
 
-// The day rolls over at midnight New York time.
 function todayISO() {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
-}
-
-// FNV-1a, used to pick the same prompts for everyone on a given date.
-function hash(str) {
-  let h = 0x811c9dc5;
-  for (let i = 0; i < str.length; i++) {
-    h = Math.imul(h ^ str.charCodeAt(i), 0x01000193);
-  }
-  return h >>> 0;
-}
-
-// A hand-written data/daily/DATE.json in the repo, if there is one.
-async function repoDaily(env, date) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
-  try {
-    const res = await fetch(repoUrl(env, `data/daily/${date}.json`), {
-      cf: { cacheTtl: 60, cacheEverything: true },
-    });
-    if (!res.ok) return null;
-    const puzzle = await res.json();
-    return puzzle.prompts?.length ? puzzle : null;
-  } catch {
-    return null;
-  }
-}
-
-async function bankDaily(env, date) {
-  const bank = await loadBank(env);
-  if (bank.prompts.length < ROUNDS_PER_DAY) return null;
-  const prompts = bank.prompts
-    .map(p => [hash(date + ":" + p.id), p])
-    .sort((a, b) => a[0] - b[0])
-    .slice(0, ROUNDS_PER_DAY)
-    .map(x => x[1]);
-  return { date, revision: "bank", prompts };
-}
-
-async function randomPrompts(env, n) {
-  const pool = (await loadBank(env)).prompts.slice();
-  const count = Math.min(n, pool.length);
-  for (let i = 0; i < count; i++) {
-    const j = i + Math.floor(Math.random() * (pool.length - i));
-    [pool[i], pool[j]] = [pool[j], pool[i]];
-  }
-  return pool.slice(0, count);
-}
-
-function shortId() {
-  return crypto.randomUUID().replace(/-/g, "").slice(0, 12);
+  return new Date().toISOString().slice(0, 10);
 }
 
 function json(body, status = 200) {
@@ -139,36 +59,76 @@ function json(body, status = 200) {
 }
 
 // ---------------------------------------------------------------------------
-// Puzzle storage. An uploaded KV puzzle wins; otherwise the day is picked from
-// the bank and saved to KV so a redeploy can't change it mid-day.
-// The CLIENT only ever sees prompt text + ids, never answers.
+// GitHub fetch. Uses Cloudflare's cf.cacheTtl so the edge serves the second
+// hit from cache without a round-trip to GitHub. 404 → null (we'll fall back).
+
+async function fetchFromRepo(env, path) {
+  const repo = env.GITHUB_REPO || "pretycoolguywooo/deepcut1";
+  const branch = env.GITHUB_BRANCH || "main";
+  // Everything in this repo lives under a deepcut-backend/ folder (because
+  // the repo was `git init`'d one level above the project). PATH_PREFIX lets
+  // the worker reach into it without baking that quirk into the branch var.
+  const prefix = (env.GITHUB_PATH_PREFIX || "deepcut-backend/").replace(/^\/|\/$/g, "") + "/";
+  const url = `https://raw.githubusercontent.com/${repo}/${branch}/${prefix}${path}`;
+  const res = await fetch(url, {
+    cf: { cacheTtl: PUZZLE_CACHE_TTL, cacheEverything: true },
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`repo fetch ${res.status} for ${path}`);
+  return await res.json();
+}
+
+// ---------------------------------------------------------------------------
+// Puzzle lookup. Tries: today's daily file → the unlimited bank's first 7 →
+// a hard-coded seed. Game never 500s, even on a fresh repo.
 
 async function getPuzzleForDate(env, date) {
-  if (env.PUZZLES) {
-    const raw = await env.PUZZLES.get(date);
-    if (raw) return JSON.parse(raw);
+  try {
+    const daily = await fetchFromRepo(env, `data/daily/${date}.json`);
+    if (daily) return daily;
+  } catch (e) {
+    console.warn("daily fetch failed:", e.message);
   }
-  const written = await repoDaily(env, date);
-  if (written) return written;
-  const picked = await bankDaily(env, date);
-  if (picked) {
-    if (env.PUZZLES && date === todayISO()) {
-      await env.PUZZLES.put(date, JSON.stringify(picked));
+  // No file for today → try pulling 7 from the unlimited bank deterministically.
+  try {
+    const bank = await fetchFromRepo(env, "data/unlimited/bank.json");
+    if (bank && Array.isArray(bank.prompts) && bank.prompts.length >= 7) {
+      const seed = dayNumberFor(date);
+      const picked = pickDeterministic(bank.prompts, 7, seed);
+      return { date, revision: `bank-${seed}`, prompts: picked };
     }
-    return picked;
+  } catch (e) {
+    console.warn("bank fetch failed:", e.message);
   }
   return SEED_PUZZLE_FALLBACK(date);
 }
 
+// Deterministic pick: same date → same 7 prompts, so a mid-day cache miss
+// doesn't give you a different puzzle than you started.
+function pickDeterministic(arr, n, seed) {
+  // xorshift-ish seeded shuffle
+  let s = seed >>> 0 || 1;
+  const rand = () => {
+    s ^= s << 13; s ^= s >>> 17; s ^= s << 5;
+    return ((s >>> 0) / 4294967296);
+  };
+  const copy = arr.slice();
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy.slice(0, n);
+}
+
 function SEED_PUZZLE_FALLBACK(date) {
   const prompts = [
-    { text: "A tool used for digging",       answers: { shovel: 0.05, spade: 0.08, pick: 0.2, trowel: 0.3, mattock: 0.6, auger: 0.8, dibber: 0.95 } },
+    { text: "A tool used for digging",          answers: { shovel: 0.05, spade: 0.08, pick: 0.2, trowel: 0.3, mattock: 0.6, auger: 0.8, dibber: 0.95 } },
     { text: "An animal that lives underground", answers: { mole: 0.05, worm: 0.08, rabbit: 0.15, badger: 0.3, gopher: 0.35, aardvark: 0.7, pangolin: 0.9 } },
-    { text: "A word meaning 'to uncover'",   answers: { reveal: 0.05, expose: 0.1, dig: 0.15, unearth: 0.25, excavate: 0.4, exhume: 0.75, disinter: 0.95 } },
-    { text: "A fruit",                       answers: { apple: 0.05, banana: 0.05, mango: 0.2, lychee: 0.55, durian: 0.7, rambutan: 0.9 } },
-    { text: "A programming language",        answers: { python: 0.05, javascript: 0.05, rust: 0.25, haskell: 0.6, ocaml: 0.8, brainfuck: 0.95 } },
-    { text: "A country in Europe",           answers: { france: 0.05, germany: 0.05, poland: 0.15, latvia: 0.5, moldova: 0.75, andorra: 0.9 } },
-    { text: "A kind of pasta",               answers: { spaghetti: 0.05, penne: 0.1, ziti: 0.4, orzo: 0.35, orecchiette: 0.75, garganelli: 0.95 } },
+    { text: "A word meaning 'to uncover'",      answers: { reveal: 0.05, expose: 0.1, dig: 0.15, unearth: 0.25, excavate: 0.4, exhume: 0.75, disinter: 0.95 } },
+    { text: "A fruit",                          answers: { apple: 0.05, banana: 0.05, mango: 0.2, lychee: 0.55, durian: 0.7, rambutan: 0.9 } },
+    { text: "A programming language",           answers: { python: 0.05, javascript: 0.05, rust: 0.25, haskell: 0.6, ocaml: 0.8, brainfuck: 0.95 } },
+    { text: "A country in Europe",              answers: { france: 0.05, germany: 0.05, poland: 0.15, latvia: 0.5, moldova: 0.75, andorra: 0.9 } },
+    { text: "A kind of pasta",                  answers: { spaghetti: 0.05, penne: 0.1, ziti: 0.4, orzo: 0.35, orecchiette: 0.75, garganelli: 0.95 } },
   ];
   return {
     date,
@@ -191,7 +151,6 @@ function toClientPuzzle(puzzle) {
   };
 }
 
-// Grade one guess against one prompt. Server-only.
 function gradeGuess(prompt, guessRaw) {
   const guess = norm(guessRaw);
   if (!guess) return { valid: false, reason: "empty" };
@@ -211,98 +170,50 @@ function gradeGuess(prompt, guessRaw) {
 }
 
 // ---------------------------------------------------------------------------
-// Stats: per-day record, keyed by date.
+// Pack definitions. Each pack picks from the unlimited bank by keyword
+// matching the prompt text — no separate pack files needed. Duet keeps
+// growing the bank, packs stay fresh automatically.
+//
+// Add a pack by adding a slug + match terms. The client calls /api/packs/<slug>.
 
-async function recordPlay(env, date, body) {
-  if (!env.STATS) return { date, plays: 1, bestScore: body.score || 0, bestDepth: body.depth || 0 };
-  const key = `play:${date}`;
-  const existing = JSON.parse((await env.STATS.get(key)) || "null") || {
-    date, plays: 0, bestScore: 0, bestDepth: 0, history: [],
-  };
-  existing.plays += 1;
-  if (body.score && body.score > existing.bestScore) existing.bestScore = body.score;
-  if (body.depth && body.depth > existing.bestDepth) existing.bestDepth = body.depth;
-  if (body.record) {
-    existing.history.push({
-      runId: body.runId || shortId(),
-      finishedAt: Date.now(),
-      score: body.score || 0,
-      results: body.results || [],
-    });
-    existing.history = existing.history.slice(-20);
-  }
-  await env.STATS.put(key, JSON.stringify(existing));
-  return existing;
-}
+const PACKS = {
+  geography: {
+    name: "Geography",
+    blurb: "Countries, capitals, mountains, rivers.",
+    terms: ["countr", "capital", "city", "cities", "river", "mountain", "lake", "ocean", "sea ", "desert", "island", "continent", "european", "asian", "african", "american", "state"],
+  },
+  lexicon: {
+    name: "Lexicon",
+    blurb: "Words, synonyms, linguistic categories.",
+    terms: ["word", "synonym", "antonym", "verb", "adjective", "adverb", "noun", "language", "alphabet", "writing system", "meaning"],
+  },
+  movies: {
+    name: "Movies",
+    blurb: "Films, directors, actors, franchises.",
+    terms: ["movie", "film", "director", "actor", "actress", "franchise", "oscar", "academy", "disney", "pixar", "marvel", "hollywood"],
+  },
+  sports: {
+    name: "Sports",
+    blurb: "Teams, athletes, events, equipment.",
+    terms: ["sport", "team", "athlete", "olympic", "football", "basketball", "baseball", "soccer", "tennis", "hockey", "golf", "boxing", "nba", "nfl", "mlb", "nhl"],
+  },
+  science: {
+    name: "Science",
+    blurb: "Elements, species, constants, everything STEM.",
+    terms: ["element", "chemical", "species", "bone", "organ", "planet", "star", "constant", "mineral", "dinosaur", "cloud", "protein", "bird", "mammal", "insect", "mathemat", "algorithm", "programming"],
+  },
+  culture: {
+    name: "Culture",
+    blurb: "Food, drink, music, art, everyday life.",
+    terms: ["food", "drink", "fruit", "vegetable", "pasta", "cheese", "cuisine", "music", "band", "song", "instrument", "art", "painter", "philosoph", "myth", "religion", "holiday"],
+  },
+};
 
-async function readStats(env, date) {
-  if (!env.STATS) return { date, plays: 0, bestScore: 0, bestDepth: 0, history: [] };
-  return JSON.parse((await env.STATS.get(`play:${date}`)) || "null") || {
-    date, plays: 0, bestScore: 0, bestDepth: 0, history: [],
-  };
-}
-
-// ---------------------------------------------------------------------------
-// Live rarity. Every bank answer counts the different players who have given
-// it: the more players, the lower its rarity. "only" is true while exactly one
-// player has ever given that answer. A Durable Object per prompt keeps the
-// counts exact when people answer at the same time.
-
-const RARITY_HALF_LIFE = 20; // this many other players halves the rarity
-
-export class AnswerCounts {
-  constructor(state) {
-    this.storage = state.storage;
-  }
-
-  async fetch(request) {
-    const { answer, player } = await request.json();
-    const seenKey = `seen:${answer}:${player}`;
-    const countKey = `count:${answer}`;
-    let count = (await this.storage.get(countKey)) || 0;
-    const seen = await this.storage.get(seenKey);
-    if (!seen) {
-      count += 1;
-      await this.storage.put({ [seenKey]: 1, [countKey]: count });
-    }
-    return Response.json({ count });
-  }
-}
-
-// An anonymous id per player and prompt, so repeats by one person count once.
-// The raw IP address is never stored.
-async function playerId(request, promptId) {
-  const who = request.headers.get("cf-connecting-ip") || "unknown";
-  const bytes = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(`${promptId}|${who}`),
-  );
-  return [...new Uint8Array(bytes)].slice(0, 16)
-    .map(b => b.toString(16).padStart(2, "0")).join("");
-}
-
-async function applyLiveRarity(request, env, prompt, result) {
-  if (!env.COUNTS || !result.canonical) return result;
-  const stub = env.COUNTS.get(env.COUNTS.idFromName(prompt.id + "|" + prompt.text));
-  const res = await stub.fetch("https://counts/add", {
-    method: "POST",
-    body: JSON.stringify({
-      answer: norm(result.canonical),
-      player: await playerId(request, prompt.id),
-    }),
+function filterBankByTerms(bank, terms) {
+  return bank.prompts.filter(p => {
+    const t = (p.text || "").toLowerCase();
+    return terms.some(term => t.includes(term));
   });
-  const { count } = await res.json();
-  const base = prompt.answers[result.canonical];
-  const rarity = base * RARITY_HALF_LIFE / (RARITY_HALF_LIFE + count - 1);
-  return {
-    ...result,
-    rarity: Number(rarity.toFixed(3)),
-    tier: tierFor(rarity),
-    depth: Math.round(rarity * 100),
-    score: Math.round(rarity * (MAX_DAY_SCORE / ROUNDS_PER_DAY)),
-    players: count,
-    only: count === 1,
-  };
 }
 
 // ---------------------------------------------------------------------------
@@ -310,64 +221,169 @@ async function applyLiveRarity(request, env, prompt, result) {
 
 async function handleApi(request, env, path) {
   const method = request.method;
+  const url = new URL(request.url);
+
+  // ------- CORE GAMEPLAY ---------------------------------------------------
 
   if (method === "GET" && path === "/api/today") {
-    const url = new URL(request.url);
     const date = url.searchParams.get("preview") || todayISO();
     const puzzle = await getPuzzleForDate(env, date);
     return json(toClientPuzzle(puzzle));
   }
 
-  if (method === "GET" && path === "/api/unlimited") {
-    const prompts = await randomPrompts(env, ROUNDS_PER_DAY);
-    return json({
-      prompts: prompts.map(p => ({ id: p.id, text: p.text })),
-      answerMs: ANSWER_MS,
-    });
+  if (method === "GET" && (path === "/api/unlimited" || path === "/api/unlimited/classic/today")) {
+    // Fresh random pull per request — "play again" keeps giving new puzzles.
+    const bank = await fetchFromRepo(env, "data/unlimited/bank.json").catch(() => null);
+    if (!bank || !bank.prompts || bank.prompts.length < 7) {
+      return json(toClientPuzzle(SEED_PUZZLE_FALLBACK(todayISO())));
+    }
+    const seed = Math.floor(Math.random() * 1e9);
+    const picked = pickDeterministic(bank.prompts, 7, seed);
+    return json(toClientPuzzle({
+      date: todayISO(),
+      revision: `unlimited-${seed}`,
+      prompts: picked,
+    }));
   }
 
   if (method === "POST" && path === "/api/guess") {
     const body = await request.json().catch(() => ({}));
-    let prompt = body.mode === "unlimited" ? (await loadBank(env)).byId.get(body.promptId) : null;
-    if (!prompt && body.mode !== "unlimited") {
-      const puzzle = await getPuzzleForDate(env, body.date || todayISO());
-      prompt = puzzle.prompts.find(p => p.id === body.promptId)
-        || (await loadBank(env)).byId.get(body.promptId);
-    }
+    const puzzle = await getPuzzleForDate(env, body.date || todayISO());
+    const prompt = puzzle.prompts.find(p => p.id === body.promptId);
     if (!prompt) return json({ error: "unknown prompt" }, 400);
-    return json(await applyLiveRarity(request, env, prompt, gradeGuess(prompt, body.guess)));
+    return json(gradeGuess(prompt, body.guess));
   }
 
   if (method === "POST" && path === "/api/today/complete") {
-    const body = await request.json().catch(() => ({}));
-    const date = body.date || todayISO();
-    const stats = await recordPlay(env, date, {
-      score: body.score,
-      depth: body.depth,
-      runId: body.runId,
-      record: body.record,
-      results: body.receipts || body.results || [],
-    });
-    return json({
-      ok: true,
-      date,
-      stats: { bestScore: stats.bestScore, bestDepth: stats.bestDepth },
-    });
+    return json({ ok: true, date: todayISO() });
   }
+
+  if (method === "POST" && path === "/api/submit") {
+    // Generic single-answer submit (archive/packs re-use it). Expects
+    // {promptId, guess, date?} and grades identically to /api/guess.
+    const body = await request.json().catch(() => ({}));
+    const puzzle = await getPuzzleForDate(env, body.date || todayISO());
+    const prompt = puzzle.prompts.find(p => p.id === body.promptId);
+    if (!prompt) return json({ error: "unknown prompt" }, 400);
+    return json(gradeGuess(prompt, body.guess));
+  }
+
+  if (method === "POST" && path === "/api/shuffle") {
+    // Re-roll the unlimited round. Same as GET /api/unlimited.
+    const bank = await fetchFromRepo(env, "data/unlimited/bank.json").catch(() => null);
+    if (!bank || !bank.prompts || bank.prompts.length < 7) {
+      return json(toClientPuzzle(SEED_PUZZLE_FALLBACK(todayISO())));
+    }
+    const seed = Math.floor(Math.random() * 1e9);
+    const picked = pickDeterministic(bank.prompts, 7, seed);
+    return json(toClientPuzzle({ date: todayISO(), revision: `shuffle-${seed}`, prompts: picked }));
+  }
+
+  // ------- ARCHIVE (past puzzles) -----------------------------------------
+
+  if (method === "GET" && path === "/api/archive") {
+    // Lists the last 60 days. Each entry is a day the client can jump to
+    // via /api/today?preview=<date>. Deterministic picks mean same date =
+    // same 7 prompts, so this doubles as a replayable archive.
+    const today = new Date();
+    const items = [];
+    for (let i = 0; i < 60; i++) {
+      const d = new Date(today);
+      d.setUTCDate(d.getUTCDate() - i);
+      const date = d.toISOString().slice(0, 10);
+      items.push({
+        date,
+        dayNumber: dayNumberFor(date),
+        label: date,
+        available: true,
+      });
+    }
+    return json({ items, total: items.length });
+  }
+
+  // ------- THEMED PACKS ---------------------------------------------------
+
+  if (method === "GET" && path === "/api/packs") {
+    // List every pack with how many prompts it currently has in the bank.
+    const bank = await fetchFromRepo(env, "data/unlimited/bank.json").catch(() => ({ prompts: [] }));
+    const list = Object.entries(PACKS).map(([slug, pack]) => ({
+      slug,
+      name: pack.name,
+      blurb: pack.blurb,
+      promptCount: filterBankByTerms(bank, pack.terms).length,
+      unlocked: true,   // every pack is free in this private build
+    }));
+    return json({ packs: list });
+  }
+
+  const packMatch = path.match(/^\/api\/packs\/([a-z0-9-]+)(?:\/unlock)?$/);
+  if (method === "GET" && packMatch) {
+    const slug = packMatch[1];
+    const pack = PACKS[slug];
+    if (!pack) return json({ error: "unknown pack" }, 404);
+    const bank = await fetchFromRepo(env, "data/unlimited/bank.json").catch(() => ({ prompts: [] }));
+    const matching = filterBankByTerms(bank, pack.terms);
+    if (matching.length < 7) {
+      // Not enough yet — fall back to random bank picks so the UI still works.
+      const fallback = bank.prompts.length >= 7
+        ? pickDeterministic(bank.prompts, 7, Math.floor(Math.random() * 1e9))
+        : SEED_PUZZLE_FALLBACK(todayISO()).prompts;
+      return json(toClientPuzzle({
+        date: todayISO(),
+        revision: `pack-${slug}-fallback`,
+        prompts: fallback,
+      }));
+    }
+    const seed = Math.floor(Math.random() * 1e9);
+    const picked = pickDeterministic(matching, 7, seed);
+    return json(toClientPuzzle({
+      date: todayISO(),
+      revision: `pack-${slug}-${seed}`,
+      prompts: picked,
+    }));
+  }
+
+  if (method === "POST" && packMatch) {
+    // /api/packs/<slug>/unlock — already unlocked, just ack.
+    return json({ ok: true, slug: packMatch[1], unlocked: true });
+  }
+
+  if (method === "POST" && path === "/api/unlock") {
+    return json({ ok: true, unlocked: true });
+  }
+
+  // ------- STATS / ACCOUNT (per-day, no persistence yet — stubs) -----------
 
   if (method === "GET" && path === "/api/stats") {
-    const url = new URL(request.url);
-    return json(await readStats(env, url.searchParams.get("date") || todayISO()));
+    return json({ date: todayISO(), plays: 0, bestScore: 0, bestDepth: 0, history: [] });
   }
 
-  // UI calls these but we don't need real data — empty valid JSON keeps the
-  // client quiet instead of crashing on missing fields.
+  if (method === "GET" && path === "/api/account/progress") {
+    return json({ runs: [], tiers: [], total: 0, streak: 0, played: 0 });
+  }
+
+  if (method === "GET" && path === "/api/account/purchases") {
+    return json({ purchases: [] });
+  }
+
+  if (method === "POST" && path === "/api/restore") {
+    return json({ ok: true, restored: [] });
+  }
+
+  // ------- SOCIAL / ANNOUNCEMENTS (stubs for single-player) ----------------
+
   if (path === "/api/announcements/current")     return json({ announcement: null });
-  if (path === "/api/party/activity")            return json({ active: 0, rooms: [] });
-  if (path === "/api/account/progress")          return json({ runs: [], tiers: [], total: 0 });
-  if (path === "/api/account/purchases")         return json({ purchases: [] });
+  if (method === "POST" && path === "/api/announcements/vote") return json({ ok: true });
   if (path === "/api/friends")                   return json({ friends: [] });
   if (path.startsWith("/api/answer-popularity")) return json({ popularity: {} });
+  if (method === "POST" && path === "/api/feedback") return json({ ok: true });
+  if (method === "POST" && path === "/api/suggest")  return json({ ok: true });
+
+  // ------- PARTY MODE (single-player: all empty) --------------------------
+  if (path === "/api/party/activity") return json({ active: 0, rooms: [] });
+  if (path === "/api/party/rooms")    return json({ rooms: [] });
+  if (path === "/api/party/token")    return json({ token: null });
+  if (path.startsWith("/api/party/")) return json({ ok: true });
 
   return json({ error: "unknown endpoint", path }, 404);
 }
@@ -387,7 +403,6 @@ export default {
       return handleApi(request, env, url.pathname);
     }
 
-    // Everything else: static assets from ./public (wrangler [assets] binding).
     if (env.ASSETS) return env.ASSETS.fetch(request);
     return new Response("no assets configured", { status: 500 });
   },

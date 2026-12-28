@@ -3,9 +3,8 @@
 # Deploy with:  wrangler deploy        (or double-click deploy.bat)
 # Local dev:    wrangler dev
 #
-# Before the first deploy, do these once:
-#   1. `wrangler kv namespace create PUZZLES` and paste the id below
-#   2. `wrangler kv namespace create STATS`   and paste the id below
+# No KV, no secrets. Puzzles live in your GitHub repo and the worker fetches
+# them on demand (edge-cached for 60s). To add puzzles, commit to the repo.
 
 name = "deepcut1"
 main = "src/worker.js"
@@ -15,31 +14,15 @@ routes = [
   { pattern = "deepcut1.randomthingsthatarecool.dev/*", zone_name = "randomthingsthatarecool.dev" }
 ]
 
-# Where the worker reads the bank and daily files.
-[vars]
-GITHUB_REPO = "pretycoolguywooo/deepcut1"
-GITHUB_BRANCH = "main/deepcut-backend"
-
 # Serve the scraped front end from ./public.
 [assets]
 directory = "./public"
 binding = "ASSETS"
 
-# Today's puzzle lives here, keyed by date (YYYY-MM-DD).
-[[kv_namespaces]]
-binding = "PUZZLES"
-id = "a6b604e82d114260a7b6f73071ec02fe"
-
-# Your play history, keyed by date.
-[[kv_namespaces]]
-binding = "STATS"
-id = "3b7814f53c4748c0bb6f633ad17775ff"
-
-# How many different players have given each answer.
-[[durable_objects.bindings]]
-name = "COUNTS"
-class_name = "AnswerCounts"
-
-[[migrations]]
-tag = "v1"
-new_sqlite_classes = ["AnswerCounts"]
+# Where the worker reads puzzles from. Change these if you fork or rename.
+# GITHUB_PATH_PREFIX is the folder inside the repo the data lives under —
+# yours is nested under deepcut-backend/ since git init ran one level up.
+[vars]
+GITHUB_REPO = "pretycoolguywooo/deepcut1"
+GITHUB_BRANCH = "main"
+GITHUB_PATH_PREFIX = "deepcut-backend/"

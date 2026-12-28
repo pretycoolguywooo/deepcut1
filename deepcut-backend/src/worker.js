@@ -9,13 +9,36 @@
 // Storage:
 //   PUZZLES (KV) - daily puzzles keyed by date (YYYY-MM-DD)
 //   STATS   (KV) - your play history, keyed by date
-//   data/unlimited/bank.json - prompt bank, bundled at deploy time. New bank
-//   prompts go live on the next `wrangler deploy`.
+//   data/unlimited/bank.json - prompt bank, read from GitHub while running, so
+//   new prompts go live without a redeploy. The copy bundled at deploy time is
+//   only a fallback.
 
 import BANK from "../data/unlimited/bank.json";
 
-const BANK_PROMPTS = BANK.prompts || [];
-const BANK_BY_ID = new Map(BANK_PROMPTS.map(p => [p.id, p]));
+const BANK_URL = "https://raw.githubusercontent.com/pretycoolguywooo/deepcut1/main/deepcut-backend/data/unlimited/bank.json";
+const BANK_REFRESH_MS = 5 * 60 * 1000;
+
+function indexBank(bank) {
+  const prompts = bank.prompts || [];
+  return { prompts, byId: new Map(prompts.map(p => [p.id, p])) };
+}
+
+let bankCache = indexBank(BANK);
+let bankCheckedAt = 0;
+
+async function loadBank() {
+  if (Date.now() - bankCheckedAt < BANK_REFRESH_MS) return bankCache;
+  try {
+    const res = await fetch(BANK_URL, { cf: { cacheTtl: 300, cacheEverything: true } });
+    if (!res.ok) throw new Error(`bank fetch ${res.status}`);
+    const fresh = indexBank(await res.json());
+    if (fresh.prompts.length) bankCache = fresh;
+  } catch (err) {
+    console.log("using the last good bank:", err.message);
+  }
+  bankCheckedAt = Date.now();
+  return bankCache;
+}
 
 const ROUNDS_PER_DAY = 7;
 const PREVIEW_MS = 5000;
@@ -60,9 +83,10 @@ function hash(str) {
   return h >>> 0;
 }
 
-function bankDaily(date) {
-  if (BANK_PROMPTS.length < ROUNDS_PER_DAY) return null;
-  const prompts = BANK_PROMPTS
+async function bankDaily(date) {
+  const bank = await loadBank();
+  if (bank.prompts.length < ROUNDS_PER_DAY) return null;
+  const prompts = bank.prompts
     .map(p => [hash(date + ":" + p.id), p])
     .sort((a, b) => a[0] - b[0])
     .slice(0, ROUNDS_PER_DAY)
@@ -70,8 +94,8 @@ function bankDaily(date) {
   return { date, revision: "bank", prompts };
 }
 
-function randomPrompts(n) {
-  const pool = BANK_PROMPTS.slice();
+async function randomPrompts(n) {
+  const pool = (await loadBank()).prompts.slice();
   const count = Math.min(n, pool.length);
   for (let i = 0; i < count; i++) {
     const j = i + Math.floor(Math.random() * (pool.length - i));
@@ -104,7 +128,7 @@ async function getPuzzleForDate(env, date) {
     const raw = await env.PUZZLES.get(date);
     if (raw) return JSON.parse(raw);
   }
-  const picked = bankDaily(date);
+  const picked = await bankDaily(date);
   if (picked) {
     if (env.PUZZLES && date === todayISO()) {
       await env.PUZZLES.put(date, JSON.stringify(picked));
@@ -273,7 +297,7 @@ async function handleApi(request, env, path) {
   }
 
   if (method === "GET" && path === "/api/unlimited") {
-    const prompts = randomPrompts(ROUNDS_PER_DAY);
+    const prompts = await randomPrompts(ROUNDS_PER_DAY);
     return json({
       prompts: prompts.map(p => ({ id: p.id, text: p.text })),
       answerMs: ANSWER_MS,
@@ -282,7 +306,7 @@ async function handleApi(request, env, path) {
 
   if (method === "POST" && path === "/api/guess") {
     const body = await request.json().catch(() => ({}));
-    let prompt = body.mode === "unlimited" ? BANK_BY_ID.get(body.promptId) : null;
+    let prompt = body.mode === "unlimited" ? (await loadBank()).byId.get(body.promptId) : null;
     if (!prompt && body.mode !== "unlimited") {
       const puzzle = await getPuzzleForDate(env, body.date || todayISO());
       prompt = puzzle.prompts.find(p => p.id === body.promptId);

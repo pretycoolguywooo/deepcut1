@@ -64,3 +64,9 @@ Opens `http://127.0.0.1:8787`.
 
 - The answer bank (lives only in KV + your puzzle JSON files)
 - Your play history (stored in KV, read on demand)
+
+## Prompt bank
+
+The worker reads `data/unlimited/bank.json` from the `main` branch on GitHub and
+refreshes it every few minutes, so new prompts need no redeploy. The repo must
+stay public for this.

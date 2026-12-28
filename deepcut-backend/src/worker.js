@@ -359,11 +359,16 @@ async function handleApi(request, env, path) {
     }
 
     // Catalog listing: /api/unlimited/classic (no diveId) → list available dives.
+    // The client treats this response as BOTH a catalog AND the first puzzle,
+    // so we return both shapes merged together: top-level puzzle fields
+    // (date/dayNumber/revision/prompts) plus the dives[] list.
     if (method === "GET" && !diveIdPart && !action && kind === "unlimited") {
+      const today = todayISO();
+      const defaultPuzzle = await puzzleForDive(today);
       const dives = [];
-      const today = new Date();
+      const now = new Date();
       for (let i = 0; i < 30; i++) {
-        const d = new Date(today);
+        const d = new Date(now);
         d.setUTCDate(d.getUTCDate() - i);
         const date = d.toISOString().slice(0, 10);
         dives.push({
@@ -375,7 +380,21 @@ async function handleApi(request, env, path) {
           played: false,
         });
       }
-      return json({ kind, game, dives, apiBase: `/api/${kind}/${game}` });
+      return json({
+        kind,
+        game,
+        dives,
+        apiBase: `/api/${kind}/${game}`,
+        // Merged puzzle fields so the client has everything it needs upfront.
+        date: defaultPuzzle.date,
+        dayNumber: defaultPuzzle.dayNumber,
+        revision: defaultPuzzle.revision,
+        prompts: defaultPuzzle.prompts.map(p => ({ id: p.id, text: p.text })),
+        previewMs: PREVIEW_MS,
+        answerMs: ANSWER_MS,
+        roundsPerDay: ROUNDS_PER_DAY,
+        maxDayScore: MAX_DAY_SCORE,
+      });
     }
 
     // Dive content: /api/unlimited/classic/<diveId> or /api/archive/<id>

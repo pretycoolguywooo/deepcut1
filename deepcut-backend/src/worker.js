@@ -7,8 +7,15 @@
 // back on after you confirm the plain deploy works.
 //
 // Storage:
-//   PUZZLES (KV) - today's puzzle bank, keyed by date (YYYY-MM-DD)
+//   PUZZLES (KV) - daily puzzles keyed by date (YYYY-MM-DD)
 //   STATS   (KV) - your play history, keyed by date
+//   data/unlimited/bank.json - prompt bank, bundled at deploy time. New bank
+//   prompts go live on the next `wrangler deploy`.
+
+import BANK from "../data/unlimited/bank.json";
+
+const BANK_PROMPTS = BANK.prompts || [];
+const BANK_BY_ID = new Map(BANK_PROMPTS.map(p => [p.id, p]));
 
 const ROUNDS_PER_DAY = 7;
 const PREVIEW_MS = 5000;
@@ -39,8 +46,38 @@ function dayNumberFor(date) {
   );
 }
 
+// The day rolls over at midnight New York time.
 function todayISO() {
-  return new Date().toISOString().slice(0, 10);
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
+}
+
+// FNV-1a, used to pick the same prompts for everyone on a given date.
+function hash(str) {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < str.length; i++) {
+    h = Math.imul(h ^ str.charCodeAt(i), 0x01000193);
+  }
+  return h >>> 0;
+}
+
+function bankDaily(date) {
+  if (BANK_PROMPTS.length < ROUNDS_PER_DAY) return null;
+  const prompts = BANK_PROMPTS
+    .map(p => [hash(date + ":" + p.id), p])
+    .sort((a, b) => a[0] - b[0])
+    .slice(0, ROUNDS_PER_DAY)
+    .map(x => x[1]);
+  return { date, revision: "bank", prompts };
+}
+
+function randomPrompts(n) {
+  const pool = BANK_PROMPTS.slice();
+  const count = Math.min(n, pool.length);
+  for (let i = 0; i < count; i++) {
+    const j = i + Math.floor(Math.random() * (pool.length - i));
+    [pool[i], pool[j]] = [pool[j], pool[i]];
+  }
+  return pool.slice(0, count);
 }
 
 function shortId() {
@@ -58,13 +95,21 @@ function json(body, status = 200) {
 }
 
 // ---------------------------------------------------------------------------
-// Puzzle storage. KV holds the full bank (prompts + answers + rarities) per
-// day; the CLIENT only ever sees prompt text + ids, never answers.
+// Puzzle storage. An uploaded KV puzzle wins; otherwise the day is picked from
+// the bank and saved to KV so a redeploy can't change it mid-day.
+// The CLIENT only ever sees prompt text + ids, never answers.
 
 async function getPuzzleForDate(env, date) {
   if (env.PUZZLES) {
     const raw = await env.PUZZLES.get(date);
     if (raw) return JSON.parse(raw);
+  }
+  const picked = bankDaily(date);
+  if (picked) {
+    if (env.PUZZLES && date === todayISO()) {
+      await env.PUZZLES.put(date, JSON.stringify(picked));
+    }
+    return picked;
   }
   return SEED_PUZZLE_FALLBACK(date);
 }
@@ -164,10 +209,21 @@ async function handleApi(request, env, path) {
     return json(toClientPuzzle(puzzle));
   }
 
+  if (method === "GET" && path === "/api/unlimited") {
+    const prompts = randomPrompts(ROUNDS_PER_DAY);
+    return json({
+      prompts: prompts.map(p => ({ id: p.id, text: p.text })),
+      answerMs: ANSWER_MS,
+    });
+  }
+
   if (method === "POST" && path === "/api/guess") {
     const body = await request.json().catch(() => ({}));
-    const puzzle = await getPuzzleForDate(env, body.date || todayISO());
-    const prompt = puzzle.prompts.find(p => p.id === body.promptId);
+    let prompt = body.mode === "unlimited" ? BANK_BY_ID.get(body.promptId) : null;
+    if (!prompt && body.mode !== "unlimited") {
+      const puzzle = await getPuzzleForDate(env, body.date || todayISO());
+      prompt = puzzle.prompts.find(p => p.id === body.promptId);
+    }
     if (!prompt) return json({ error: "unknown prompt" }, 400);
     return json(gradeGuess(prompt, body.guess));
   }

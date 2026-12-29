@@ -163,6 +163,22 @@ function hashString(s) {
 // scraped client expects from /api/submit and dive-submit endpoints:
 //   { accepted, tier, answer, displayAnswer, score, quip?, receipt? }
 function toSubmitResponse(graded) {
+  // Fuzzy-match suggestion: don't accept it. Return a rejection with the
+  // correction set so the client shows "Did you mean X?" — user hits Enter
+  // to resubmit with the corrected spelling, which then lands on the exact
+  // match branch and gets accepted.
+  if (!graded.hit && graded.canonical === null && graded.suggestion) {
+    return {
+      accepted: false,
+      tier: "miss",
+      checkSpelling: true,
+      correction: graded.suggestion,
+      rejectionReason: "spelling",
+      answer: null,
+      displayAnswer: null,
+      score: 0,
+    };
+  }
   if (!graded.hit && graded.canonical === null) {
     return {
       accepted: false,
@@ -184,9 +200,32 @@ function toSubmitResponse(graded) {
   };
 }
 
+// Classic iterative Levenshtein distance. Used for typo-tolerant answer
+// matching so "zurrich" still matches "zurich". Capped early when the length
+// difference alone would exceed our tolerance.
+function levenshtein(a, b) {
+  const m = a.length, n = b.length;
+  if (m === 0) return n;
+  if (n === 0) return m;
+  if (Math.abs(m - n) > 3) return Infinity;
+  let prev = new Array(n + 1);
+  for (let j = 0; j <= n; j++) prev[j] = j;
+  for (let i = 1; i <= m; i++) {
+    const curr = [i];
+    for (let j = 1; j <= n; j++) {
+      const cost = a.charCodeAt(i - 1) === b.charCodeAt(j - 1) ? 0 : 1;
+      curr[j] = Math.min(curr[j - 1] + 1, prev[j] + 1, prev[j - 1] + cost);
+    }
+    prev = curr;
+  }
+  return prev[n];
+}
+
 function gradeGuess(prompt, guessRaw) {
   const guess = norm(guessRaw);
   if (!guess) return { valid: false, reason: "empty" };
+
+  // 1) Exact match on normalized form. "Café" → "cafe" → matches "cafe".
   for (const [canonical, rarity] of Object.entries(prompt.answers || {})) {
     if (norm(canonical) === guess) {
       return {
@@ -199,6 +238,36 @@ function gradeGuess(prompt, guessRaw) {
       };
     }
   }
+
+  // 2) Fuzzy match: accept a near-miss and tell the client what we corrected to.
+  // Tolerance scales with word length — short words get 1 edit, longer get up
+  // to 2. This catches typos but won't accept wildly wrong answers.
+  const tolerance = guess.length <= 4 ? 1 : (guess.length <= 8 ? 2 : 3);
+  let best = null, bestDist = Infinity;
+  for (const [canonical, rarity] of Object.entries(prompt.answers || {})) {
+    const c = norm(canonical);
+    const d = levenshtein(guess, c);
+    if (d < bestDist && d <= tolerance && d > 0) {
+      bestDist = d;
+      best = { canonical, rarity };
+    }
+  }
+  // 2b) Suggest the fuzzy match but DON'T accept — let the player confirm
+  // the spelling by hitting Enter on the suggested word.
+  if (best) {
+    return {
+      valid: true,
+      canonical: null,
+      suggestion: best.canonical,
+      rarity: 0,
+      tier: "miss",
+      depth: 0,
+      score: 0,
+      hit: false,
+    };
+  }
+
+  // 3) No match within tolerance → miss.
   return { valid: true, canonical: null, rarity: 0, tier: "miss", depth: 0, score: 0, hit: false };
 }
 

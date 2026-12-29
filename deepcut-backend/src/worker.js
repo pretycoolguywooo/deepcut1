@@ -404,14 +404,36 @@ async function handleApi(request, env, path) {
   // Dive ids here = ISO dates (YYYY-MM-DD). Each date deterministically picks
   // 7 prompts from the bank, so a given diveId always plays the same puzzle.
 
-  const diveMatch = path.match(/^\/api\/(unlimited|archive)(?:\/([a-z0-9-]+))?(?:\/([^/]+))?(?:\/(submit|reveal|complete))?$/);
-  if (diveMatch) {
-    const [, kind, gameOrId, diveIdPart, action] = diveMatch;
-    // Normalize: for /api/archive/<id>/<action>, gameOrId IS the diveId.
-    const diveId = (kind === "archive")
-      ? gameOrId
-      : diveIdPart;
-    const game = (kind === "archive") ? "classic" : gameOrId;
+  // Parse /api/<kind>/... by segments. Client uses several shapes:
+  //   /api/unlimited                         (catalog)
+  //   /api/unlimited/classic                 (catalog, with explicit game)
+  //   /api/unlimited/<diveId>                (dive, no game slug)
+  //   /api/unlimited/classic/<diveId>        (dive, with game)
+  //   /api/unlimited/<diveId>/<action>       (action, no game slug)
+  //   /api/unlimited/classic/<diveId>/<action>
+  //   /api/archive[/diveId[/action]]
+  const ACTIONS = new Set(["submit", "reveal", "complete"]);
+  const diveSegs = path.split("/").filter(Boolean);
+  const isDiveApi = diveSegs[0] === "api" && (diveSegs[1] === "unlimited" || diveSegs[1] === "archive");
+  if (isDiveApi) {
+    const kind = diveSegs[1];
+    let game = "classic", diveId, action;
+    if (kind === "archive") {
+      diveId = diveSegs[2];
+      action = diveSegs[3];
+    } else {
+      const after = diveSegs.slice(2); // everything past /api/unlimited
+      if (after.length === 1) {
+        // single segment: either game slug (catalog) or diveId (content)
+        if (after[0] === "classic") game = "classic";
+        else diveId = after[0];
+      } else if (after.length === 2) {
+        if (ACTIONS.has(after[1])) { diveId = after[0]; action = after[1]; }
+        else { game = after[0]; diveId = after[1]; }
+      } else if (after.length === 3) {
+        game = after[0]; diveId = after[1]; action = after[2];
+      }
+    }
 
     // Resolve the puzzle for this dive id. Dates stay deterministic; non-date
     // ids map to a random seed (same id → same puzzle, so reloads are stable).
@@ -435,7 +457,7 @@ async function handleApi(request, env, path) {
     // The client treats this response as BOTH a catalog AND the first puzzle,
     // so we return both shapes merged together: top-level puzzle fields
     // (date/dayNumber/revision/prompts) plus the dives[] list.
-    if (method === "GET" && !diveIdPart && !action && kind === "unlimited") {
+    if (method === "GET" && !diveId && !action && kind === "unlimited") {
       const today = todayISO();
       const defaultPuzzle = await puzzleForDive(today);
       const dives = [];

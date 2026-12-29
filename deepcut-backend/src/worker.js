@@ -464,22 +464,25 @@ async function handleApi(request, env, path) {
 
     // Catalog listing: /api/unlimited/classic (no diveId) → list available dives.
     // The client treats this response as BOTH a catalog AND the first puzzle,
-    // so we return both shapes merged together: top-level puzzle fields
-    // (date/dayNumber/revision/prompts) plus the dives[] list.
+    // so top-level puzzle fields (date/dayNumber/revision/prompts) ride along
+    // with the dives[] list.
+    // Dives are numbered 1..N (most recent first). Numeric ids keep the
+    // client's URL params (`?game=1`) sensible and let "Dive #N" render right.
     if (method === "GET" && !diveId && !action && kind === "unlimited") {
       const today = todayISO();
-      const defaultPuzzle = await puzzleForDive(today);
+      const defaultPuzzle = await puzzleForDive("1");
       const dives = [];
-      const now = new Date();
       for (let i = 0; i < 30; i++) {
-        const d = new Date(now);
+        const n = i + 1;                          // dive number: 1 is today
+        const d = new Date();
         d.setUTCDate(d.getUTCDate() - i);
         const date = d.toISOString().slice(0, 10);
         dives.push({
-          id: date,
+          id: String(n),                          // numeric id string
+          number: n,
           date,
           dayNumber: dayNumberFor(date),
-          label: `Dive #${dayNumberFor(date)}`,
+          label: `Dive #${n}`,
           available: true,
           played: false,
         });
@@ -489,7 +492,7 @@ async function handleApi(request, env, path) {
         game,
         dives,
         apiBase: `/api/${kind}/${game}`,
-        // Merged puzzle fields so the client has everything it needs upfront.
+        current: "1",                             // tell the client which dive is "current"
         date: defaultPuzzle.date,
         dayNumber: defaultPuzzle.dayNumber,
         revision: defaultPuzzle.revision,
@@ -659,20 +662,21 @@ async function handleApi(request, env, path) {
       };
     }
 
-    // Catalog (no diveId): list dives + inline default puzzle.
+    // Catalog (no diveId): list dives + inline default puzzle. Numbered 1..N.
     if (method === "GET" && !diveIdPart) {
-      const defaultPuzzle = await packPuzzleForDive(todayISO());
+      const defaultPuzzle = await packPuzzleForDive("1");
       const dives = [];
-      const now = new Date();
       for (let i = 0; i < 30; i++) {
-        const d = new Date(now);
+        const n = i + 1;
+        const d = new Date();
         d.setUTCDate(d.getUTCDate() - i);
         const date = d.toISOString().slice(0, 10);
         dives.push({
-          id: date,
+          id: String(n),
+          number: n,
           date,
           dayNumber: dayNumberFor(date),
-          label: `${pack.name} #${dayNumberFor(date)}`,
+          label: `${pack.name} #${n}`,
           available: true,
           played: false,
         });
@@ -683,6 +687,7 @@ async function handleApi(request, env, path) {
         pack: { slug, name: pack.name, blurb: pack.blurb, unlocked: true },
         dives,
         apiBase: `/api/packs/${slug}`,
+        current: "1",
         date: defaultPuzzle.date,
         dayNumber: defaultPuzzle.dayNumber,
         revision: defaultPuzzle.revision,

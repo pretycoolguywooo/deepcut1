@@ -555,36 +555,130 @@ async function handleApi(request, env, path) {
     return json({ packs: list });
   }
 
-  const packMatch = path.match(/^\/api\/packs\/([a-z0-9-]+)(?:\/unlock)?$/);
-  if (method === "GET" && packMatch) {
-    const slug = packMatch[1];
+  // ------- PACK DIVE endpoints (geography/lexicon/movies/sports/etc.) ------
+  // Full catalog/dive/submit/reveal/complete surface, same as unlimited but
+  // the bank is pre-filtered to the pack's theme (keyword-matched prompt text).
+  //   GET  /api/packs/<slug>                          -> catalog + default puzzle
+  //   GET  /api/packs/<slug>/<diveId>                 -> that dive's puzzle
+  //   POST /api/packs/<slug>/<diveId>/submit          -> grade one guess
+  //   GET  /api/packs/<slug>/<diveId>/reveal?round=N  -> reveal top answers
+  //   POST /api/packs/<slug>/<diveId>/complete        -> end-of-run
+  //   POST /api/packs/<slug>/unlock                   -> ack (already unlocked)
+
+  const packDiveMatch = path.match(/^\/api\/packs\/([a-z0-9-]+)(?:\/([^/]+))?(?:\/(submit|reveal|complete|unlock))?$/);
+  if (packDiveMatch) {
+    const [, slug, diveIdPart, action] = packDiveMatch;
     const pack = PACKS[slug];
     if (!pack) return json({ error: "unknown pack" }, 404);
-    const bank = await fetchFromRepo(env, "data/unlimited/bank.json").catch(() => ({ prompts: [] }));
-    const matching = filterBankByTerms(bank, pack.terms);
-    if (matching.length < 7) {
-      // Not enough yet — fall back to random bank picks so the UI still works.
-      const fallback = bank.prompts.length >= 7
-        ? pickDeterministic(bank.prompts, 7, Math.floor(Math.random() * 1e9))
-        : SEED_PUZZLE_FALLBACK(todayISO()).prompts;
-      return json(toClientPuzzle({
-        date: todayISO(),
-        revision: `pack-${slug}-fallback`,
-        prompts: fallback,
-      }));
-    }
-    const seed = Math.floor(Math.random() * 1e9);
-    const picked = pickDeterministic(matching, 7, seed);
-    return json(toClientPuzzle({
-      date: todayISO(),
-      revision: `pack-${slug}-${seed}`,
-      prompts: picked,
-    }));
-  }
 
-  if (method === "POST" && packMatch) {
-    // /api/packs/<slug>/unlock — already unlocked, just ack.
-    return json({ ok: true, slug: packMatch[1], unlocked: true });
+    // Unlock is a no-op (every pack is free in this private build).
+    if (method === "POST" && action === "unlock") {
+      return json({ ok: true, slug, unlocked: true });
+    }
+    // Also allow /api/packs/<slug>/unlock (no diveId) — handled by diveIdPart
+    // being "unlock" when the second slot is literally the unlock verb.
+    if (method === "POST" && diveIdPart === "unlock" && !action) {
+      return json({ ok: true, slug, unlocked: true });
+    }
+
+    // Resolve a puzzle for this pack's bank (pre-filtered to theme).
+    async function packPuzzleForDive(id) {
+      const bank = await fetchFromRepo(env, "data/unlimited/bank.json").catch(() => ({ prompts: [] }));
+      let pool = filterBankByTerms(bank, pack.terms);
+      if (pool.length < 7) {
+        // Not enough on-theme prompts yet — top up from the full bank so
+        // play works even on day 1 of a fresh pack.
+        pool = pool.concat(bank.prompts || []);
+      }
+      if (pool.length < 7) pool = SEED_PUZZLE_FALLBACK(todayISO()).prompts;
+      const isDate = /^\d{4}-\d{2}-\d{2}$/.test(id || "");
+      const date = isDate ? id : todayISO();
+      const seed = isDate ? dayNumberFor(date) : hashString(`${slug}-${id || "today"}`);
+      return {
+        date,
+        dayNumber: dayNumberFor(date),
+        revision: `pack-${slug}-${id || date}`,
+        prompts: pickDeterministic(pool, 7, seed),
+      };
+    }
+
+    // Catalog (no diveId): list dives + inline default puzzle.
+    if (method === "GET" && !diveIdPart) {
+      const defaultPuzzle = await packPuzzleForDive(todayISO());
+      const dives = [];
+      const now = new Date();
+      for (let i = 0; i < 30; i++) {
+        const d = new Date(now);
+        d.setUTCDate(d.getUTCDate() - i);
+        const date = d.toISOString().slice(0, 10);
+        dives.push({
+          id: date,
+          date,
+          dayNumber: dayNumberFor(date),
+          label: `${pack.name} #${dayNumberFor(date)}`,
+          available: true,
+          played: false,
+        });
+      }
+      return json({
+        kind: "packs",
+        game: slug,
+        pack: { slug, name: pack.name, blurb: pack.blurb, unlocked: true },
+        dives,
+        apiBase: `/api/packs/${slug}`,
+        date: defaultPuzzle.date,
+        dayNumber: defaultPuzzle.dayNumber,
+        revision: defaultPuzzle.revision,
+        prompts: defaultPuzzle.prompts.map(p => ({ id: p.id, text: p.text })),
+        previewMs: PREVIEW_MS,
+        answerMs: ANSWER_MS,
+        roundsPerDay: ROUNDS_PER_DAY,
+        maxDayScore: MAX_DAY_SCORE,
+      });
+    }
+
+    // Dive content
+    if (method === "GET" && diveIdPart && !action) {
+      return json(toClientPuzzle(await packPuzzleForDive(diveIdPart)));
+    }
+
+    // Submit a guess
+    if (method === "POST" && action === "submit") {
+      const body = await request.json().catch(() => ({}));
+      const puzzle = await packPuzzleForDive(diveIdPart || body.date);
+      const prompt = puzzle.prompts.find(p => p.id === body.promptId);
+      if (!prompt) return json({ accepted: false, rejectionReason: "unknown-prompt" });
+      return json(toSubmitResponse(gradeGuess(prompt, body.answer || body.guess)));
+    }
+
+    // Reveal round answers
+    if (method === "GET" && action === "reveal") {
+      const round = Number(url.searchParams.get("round") || 0);
+      const puzzle = await packPuzzleForDive(diveIdPart);
+      const prompt = puzzle.prompts[round];
+      if (!prompt) return json({ error: "unknown round" }, 400);
+      const answers = Object.entries(prompt.answers || {})
+        .sort((a, b) => a[1] - b[1])
+        .slice(0, 20)
+        .map(([text, rarity]) => ({
+          text,
+          rarity: Number(rarity.toFixed(3)),
+          tier: tierFor(rarity),
+          score: Math.round(rarity * 100),
+        }));
+      return json({ round, text: prompt.text, answers });
+    }
+
+    // Complete a run
+    if (method === "POST" && action === "complete") {
+      const body = await request.json().catch(() => ({}));
+      const score = Number(body.score || 0);
+      return json({
+        ok: true,
+        betterThan: Math.min(0.99, score / 700),
+        dist: [0.08, 0.14, 0.18, 0.2, 0.16, 0.1, 0.07, 0.04, 0.02, 0.01],
+      });
+    }
   }
 
   if (method === "POST" && path === "/api/unlock") {

@@ -7,7 +7,8 @@
 //
 // Storage summary:
 //   Puzzles    → https://raw.githubusercontent.com/<repo>/<branch>/data/daily/<date>.json
-//   Unlimited  → https://raw.githubusercontent.com/<repo>/<branch>/data/unlimited/bank.json
+//   Unlimited  → https://raw.githubusercontent.com/<repo>/<branch>/data/unlimited/index.json
+//                (prompt list) plus data/unlimited/parts/part-NNN.json (their answers)
 //   Play history → in-memory best-effort only (resets on worker eviction).
 //     Add KV later if you want persistent stats — for now, the game plays fine.
 //
@@ -83,6 +84,34 @@ async function fetchFromRepo(env, path) {
 }
 
 // ---------------------------------------------------------------------------
+// The prompt bank is split so no request has to parse all of it.
+//   index.json          every prompt's id, text and part number (no answers)
+//   parts/part-NNN.json the answers, a few dozen prompts per file
+// Prompts picked from the index carry no answers; withAnswers() fetches the one
+// part that holds a prompt, and only when something needs grading or revealing.
+
+const INDEX_PATH = "data/unlimited/index.json";
+
+// null if the index is missing or unreadable.
+async function loadIndex(env) {
+  return await fetchFromRepo(env, INDEX_PATH).catch(() => null);
+}
+
+async function findInBank(env, id) {
+  const index = await loadIndex(env);
+  return index?.prompts?.find(p => p.id === id) || null;
+}
+
+// Daily files and the seed puzzle already carry answers. null if the part
+// can't be read, so callers never grade against an empty answer list.
+async function withAnswers(env, prompt) {
+  if (!prompt || prompt.answers) return prompt || null;
+  const name = String(prompt.part).padStart(3, "0");
+  const part = await fetchFromRepo(env, `data/unlimited/parts/part-${name}.json`).catch(() => null);
+  return part?.prompts?.find(p => p.id === prompt.id) || null;
+}
+
+// ---------------------------------------------------------------------------
 // Puzzle lookup. Tries: today's daily file → the unlimited bank's first 7 →
 // a hard-coded seed. Game never 500s, even on a fresh repo.
 
@@ -95,7 +124,7 @@ async function getPuzzleForDate(env, date) {
   }
   // No file for today → try pulling 7 from the unlimited bank deterministically.
   try {
-    const bank = await fetchFromRepo(env, "data/unlimited/bank.json");
+    const bank = await fetchFromRepo(env, INDEX_PATH);
     if (bank && Array.isArray(bank.prompts) && bank.prompts.length >= 7) {
       const seed = dayNumberFor(date);
       const picked = pickDeterministic(bank.prompts, 7, seed);
@@ -339,7 +368,7 @@ async function handleApi(request, env, path) {
 
   if (method === "GET" && (path === "/api/unlimited" || path === "/api/unlimited/classic/today")) {
     // Fresh random pull per request — "play again" keeps giving new puzzles.
-    const bank = await fetchFromRepo(env, "data/unlimited/bank.json").catch(() => null);
+    const bank = await loadIndex(env);
     if (!bank || !bank.prompts || bank.prompts.length < 7) {
       return json(toClientPuzzle(SEED_PUZZLE_FALLBACK(todayISO())));
     }
@@ -356,8 +385,9 @@ async function handleApi(request, env, path) {
     const body = await request.json().catch(() => ({}));
     const puzzle = await getPuzzleForDate(env, body.date || todayISO());
     const prompt = puzzle.prompts.find(p => p.id === (body.promptId || body.round));
-    if (!prompt) return json({ error: "unknown prompt" }, 400);
-    return json(gradeGuess(prompt, body.guess));
+    const full = await withAnswers(env, prompt);
+    if (!full) return json({ error: "unknown prompt" }, 400);
+    return json(gradeGuess(full, body.guess));
   }
 
   if (method === "POST" && path === "/api/today/complete") {
@@ -375,10 +405,8 @@ async function handleApi(request, env, path) {
     const body = await request.json().catch(() => ({}));
     const puzzle = await getPuzzleForDate(env, body.date || todayISO());
     let prompt = puzzle.prompts.find(p => p.id === (body.promptId || body.round));
-    if (!prompt) {
-      const bank = await fetchFromRepo(env, "data/unlimited/bank.json").catch(() => null);
-      prompt = bank?.prompts?.find(p => p.id === (body.promptId || body.round));
-    }
+    if (!prompt) prompt = await findInBank(env, body.promptId || body.round);
+    prompt = await withAnswers(env, prompt);
     if (!prompt) return json({ accepted: false, rejectionReason: "unknown-prompt" });
     return json(toSubmitResponse(gradeGuess(prompt, body.answer || body.guess)));
   }
@@ -386,7 +414,7 @@ async function handleApi(request, env, path) {
   if (method === "POST" && path === "/api/shuffle") {
     // Shape the client expects: { version, sources: [{ ref, ... }] }
     // Each source is a mini-game chunk the shuffle mode pulls from.
-    const bank = await fetchFromRepo(env, "data/unlimited/bank.json").catch(() => null);
+    const bank = await loadIndex(env);
     const prompts = (bank && bank.prompts) || SEED_PUZZLE_FALLBACK(todayISO()).prompts;
     const seed = Math.floor(Math.random() * 1e9);
     const picked = pickDeterministic(prompts, 7, seed);
@@ -453,7 +481,7 @@ async function handleApi(request, env, path) {
     //     handler falls back to the full bank when the dive puzzle doesn't
     //     have the prompt the client is asking about.
     async function puzzleForDive(id) {
-      const bank = await fetchFromRepo(env, "data/unlimited/bank.json").catch(() => null);
+      const bank = await loadIndex(env);
       const prompts = (bank && bank.prompts && bank.prompts.length >= 7)
         ? bank.prompts
         : SEED_PUZZLE_FALLBACK(todayISO()).prompts;
@@ -524,10 +552,8 @@ async function handleApi(request, env, path) {
       // Fall back to the full bank: the client may be using its own dive-id
       // numbering that doesn't line up with the seed we used to pick prompts.
       // Prompt ids in the bank are globally unique, so look it up directly.
-      if (!prompt) {
-        const bank = await fetchFromRepo(env, "data/unlimited/bank.json").catch(() => null);
-        prompt = bank?.prompts?.find(p => p.id === (body.promptId || body.round));
-      }
+      if (!prompt) prompt = await findInBank(env, body.promptId || body.round);
+      prompt = await withAnswers(env, prompt);
       if (!prompt) return json({ accepted: false, rejectionReason: "unknown-prompt" });
       return json(toSubmitResponse(gradeGuess(prompt, body.answer || body.guess)));
     }
@@ -540,10 +566,8 @@ async function handleApi(request, env, path) {
       let prompt = promptIdParam
         ? puzzle.prompts.find(p => p.id === promptIdParam)
         : puzzle.prompts[round];
-      if (!prompt) {
-        const bank = await fetchFromRepo(env, "data/unlimited/bank.json").catch(() => null);
-        if (promptIdParam) prompt = bank?.prompts?.find(p => p.id === promptIdParam);
-      }
+      if (!prompt && promptIdParam) prompt = await findInBank(env, promptIdParam);
+      prompt = await withAnswers(env, prompt);
       if (!prompt) return json({ error: "unknown round" }, 400);
       const answers = Object.entries(prompt.answers || {})
         .sort((a, b) => a[1] - b[1])
@@ -597,7 +621,7 @@ async function handleApi(request, env, path) {
 
   if (method === "GET" && path === "/api/packs") {
     // List every pack with how many prompts it currently has in the bank.
-    const bank = await fetchFromRepo(env, "data/unlimited/bank.json").catch(() => ({ prompts: [] }));
+    const bank = (await loadIndex(env)) || { prompts: [] };
     const list = Object.entries(PACKS).map(([slug, pack]) => ({
       slug,
       name: pack.name,
@@ -651,7 +675,7 @@ async function handleApi(request, env, path) {
     // Same rules as unlimited: dates are deterministic (archive-style),
     // non-date ids randomize each call for fresh replays.
     async function packPuzzleForDive(id) {
-      const bank = await fetchFromRepo(env, "data/unlimited/bank.json").catch(() => ({ prompts: [] }));
+      const bank = (await loadIndex(env)) || { prompts: [] };
       let pool = filterBankByTerms(bank, pack.terms);
       if (pool.length < 7) {
         pool = pool.concat(bank.prompts || []);
@@ -715,10 +739,8 @@ async function handleApi(request, env, path) {
       const body = await request.json().catch(() => ({}));
       const puzzle = await packPuzzleForDive(diveIdPart || body.date);
       let prompt = puzzle.prompts.find(p => p.id === (body.promptId || body.round));
-      if (!prompt) {
-        const bank = await fetchFromRepo(env, "data/unlimited/bank.json").catch(() => null);
-        prompt = bank?.prompts?.find(p => p.id === (body.promptId || body.round));
-      }
+      if (!prompt) prompt = await findInBank(env, body.promptId || body.round);
+      prompt = await withAnswers(env, prompt);
       if (!prompt) return json({ accepted: false, rejectionReason: "unknown-prompt" });
       return json(toSubmitResponse(gradeGuess(prompt, body.answer || body.guess)));
     }
@@ -732,10 +754,8 @@ async function handleApi(request, env, path) {
       let prompt = promptIdParam
         ? puzzle.prompts.find(p => p.id === promptIdParam)
         : puzzle.prompts[round];
-      if (!prompt) {
-        const bank = await fetchFromRepo(env, "data/unlimited/bank.json").catch(() => null);
-        if (promptIdParam) prompt = bank?.prompts?.find(p => p.id === promptIdParam);
-      }
+      if (!prompt && promptIdParam) prompt = await findInBank(env, promptIdParam);
+      prompt = await withAnswers(env, prompt);
       if (!prompt) return json({ error: "unknown round" }, 400);
       const answers = Object.entries(prompt.answers || {})
         .sort((a, b) => a[1] - b[1])

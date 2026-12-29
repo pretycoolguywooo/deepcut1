@@ -67,6 +67,18 @@ Opens `http://127.0.0.1:8787`.
 
 ## Prompt bank
 
-The worker reads `data/unlimited/bank.json` from the `main` branch on GitHub and
-refreshes it every few minutes, so new prompts need no redeploy. The repo must
-stay public for this.
+The worker reads the bank from the `main` branch on GitHub and refreshes it
+every minute or so, so new prompts need no redeploy. The repo must stay public
+for this.
+
+It is split into small files under `data/unlimited/`, so a request never has to
+read the whole bank:
+
+- `index.json`: every prompt's `id`, `text` and `part` number, without answers.
+- `parts/part-001.json` and up: the prompts with their answers, about 25 per file.
+
+To add a prompt, put it (`id`, `text`, `answers`) at the end of the newest part
+file, or start the next part once that one has 25, and add its `id`, `text` and
+`part` to the end of `index.json`. To add answers, edit only the part file that
+`index.json` names. Don't move or reorder prompts, because the daily picks
+depend on the order in `index.json`.

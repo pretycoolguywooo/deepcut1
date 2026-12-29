@@ -20,12 +20,16 @@ const ANSWER_MS = 25000;
 const MAX_DAY_SCORE = 700;
 const PUZZLE_CACHE_TTL = 60;    // seconds — long enough to be fast, short enough to see new commits quickly
 
+// Tier names the client actually recognizes (from its chunk code). Any other
+// string here gets treated as a bad response and the client shows
+// "signal lost, resend" instead of accepting the guess.
 function tierFor(rarity) {
-  if (rarity <= 0.10) return "surface";
-  if (rarity <= 0.30) return "shallow";
-  if (rarity <= 0.60) return "mid";
-  if (rarity <= 0.85) return "deep";
-  return "abyss";
+  if (rarity <= 0.15) return "plankton";
+  if (rarity <= 0.30) return "schooler";
+  if (rarity <= 0.50) return "tooclever";
+  if (rarity <= 0.70) return "rare";
+  if (rarity <= 0.90) return "deepcut";
+  return "krillion";
 }
 
 // "Café" === "cafe"

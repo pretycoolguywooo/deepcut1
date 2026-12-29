@@ -15,9 +15,13 @@ routes = [
 ]
 
 # Serve the scraped front end from ./public.
+# `run_worker_first = true` is important: without it, Cloudflare serves any
+# matching asset file directly without invoking the Worker, so our HTML
+# injection (restart button, SW killer) would be bypassed entirely.
 [assets]
 directory = "./public"
 binding = "ASSETS"
+run_worker_first = true
 
 # Where the worker reads puzzles from. Change these if you fork or rename.
 # GITHUB_PATH_PREFIX is the folder inside the repo the data lives under —

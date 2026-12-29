@@ -803,45 +803,60 @@ async function handleApi(request, env, path) {
 
 // ---------------------------------------------------------------------------
 // A floating "RESTART RUN" button we inject into the unlimited pages only.
-// Clears all per-run client state and strips ?game=… so the next page load
-// pulls a fresh random puzzle from the server. Scoped to /unlimited/* so it
-// doesn't show up on daily or archive modes.
-const RESTART_BUTTON_HTML = `
+// Injected into <head> as a script because React remounts <body> on load and
+// wipes anything added there directly. The script mounts the button to
+// document.documentElement (outside React's root) and a MutationObserver
+// re-adds it if something removes it.
+const RESTART_SNIPPET = `
 <style>
-  #dc-restart-btn{position:fixed;bottom:16px;right:16px;z-index:999999;padding:10px 18px;background:#ff2b6d;color:#0a0b14;border:0;cursor:pointer;font-family:ui-monospace,Menlo,Consolas,monospace;letter-spacing:2px;font-size:12px;font-weight:700;border-radius:4px;box-shadow:0 2px 12px rgba(0,0,0,.6);text-transform:uppercase;transition:transform .08s ease,background .15s ease}
+  #dc-restart-btn{position:fixed;bottom:16px;right:16px;z-index:2147483647;padding:10px 18px;background:#ff2b6d;color:#0a0b14;border:0;cursor:pointer;font-family:ui-monospace,Menlo,Consolas,monospace;letter-spacing:2px;font-size:12px;font-weight:700;border-radius:4px;box-shadow:0 2px 12px rgba(0,0,0,.6);text-transform:uppercase;transition:transform .08s ease,background .15s ease;line-height:1}
   #dc-restart-btn:hover{background:#ff507f}
   #dc-restart-btn:active{transform:translateY(1px)}
 </style>
-<button id="dc-restart-btn" title="Clear this run and start a fresh dive">↻ Restart run</button>
 <script>
 (function(){
-  var b=document.getElementById('dc-restart-btn');
-  if(!b)return;
-  b.addEventListener('click',function(){
-    if(!confirm('Restart this dive with a fresh set of prompts?'))return;
-    try{
-      // Wipe any run / round / dive state. Keep settings (volume, contrast).
-      var toKill=[];
-      for(var i=0;i<localStorage.length;i++){
-        var k=localStorage.key(i);
-        if(/run|round|dive|game|answer|score|progress|stats|history/i.test(k))toKill.push(k);
-      }
-      toKill.forEach(function(k){localStorage.removeItem(k);});
-      sessionStorage.clear();
-    }catch(e){}
-    // Strip ?game=… so the server picks a new puzzle on reload
-    var u=new URL(location.href);
-    u.searchParams.delete('game');
-    u.searchParams.delete('round');
-    location.href=u.toString();
-  });
+  function mount(){
+    if(document.getElementById('dc-restart-btn'))return;
+    var b=document.createElement('button');
+    b.id='dc-restart-btn';
+    b.type='button';
+    b.title='Clear this run and start a fresh dive';
+    b.textContent='\\u21bb RESTART RUN';
+    b.addEventListener('click',function(){
+      if(!confirm('Restart this dive with a fresh set of prompts?'))return;
+      try{
+        var toKill=[];
+        for(var i=0;i<localStorage.length;i++){
+          var k=localStorage.key(i);
+          if(/run|round|dive|game|answer|score|progress|stats|history/i.test(k))toKill.push(k);
+        }
+        toKill.forEach(function(k){localStorage.removeItem(k);});
+        sessionStorage.clear();
+      }catch(e){}
+      var u=new URL(location.href);
+      u.searchParams.delete('game');
+      u.searchParams.delete('round');
+      location.href=u.toString();
+    });
+    // Attach to <html> so React mounting into <body> doesn't blow it away.
+    (document.documentElement||document.body).appendChild(b);
+  }
+  // Wait until the DOM is ready, then keep re-mounting if anything removes it.
+  if(document.readyState==='loading'){
+    document.addEventListener('DOMContentLoaded',mount);
+  }else{
+    mount();
+  }
+  new MutationObserver(function(){
+    if(!document.getElementById('dc-restart-btn'))mount();
+  }).observe(document.documentElement,{childList:true,subtree:true});
 })();
 </script>
 `;
 
 class RestartButtonInjector {
   element(el) {
-    el.append(RESTART_BUTTON_HTML, { html: true });
+    el.append(RESTART_SNIPPET, { html: true });
   }
 }
 
@@ -862,12 +877,13 @@ export default {
     if (!env.ASSETS) return new Response("no assets configured", { status: 500 });
 
     const assetResp = await env.ASSETS.fetch(request);
-    // Inject the RESTART RUN button into unlimited pages only.
+    // Inject the RESTART RUN button into unlimited pages only. Attached to
+    // <head> so it's present before React mounts <body>.
     const isUnlimitedPage = url.pathname.startsWith("/unlimited");
     const contentType = assetResp.headers.get("content-type") || "";
     if (isUnlimitedPage && contentType.includes("text/html")) {
       return new HTMLRewriter()
-        .on("body", new RestartButtonInjector())
+        .on("head", new RestartButtonInjector())
         .transform(assetResp);
     }
     return assetResp;

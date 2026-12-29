@@ -809,12 +809,31 @@ async function handleApi(request, env, path) {
 // re-adds it if something removes it.
 const RESTART_SNIPPET = `
 <style>
-  #dc-restart-btn{position:fixed;bottom:16px;right:16px;z-index:2147483647;padding:10px 18px;background:#ff2b6d;color:#0a0b14;border:0;cursor:pointer;font-family:ui-monospace,Menlo,Consolas,monospace;letter-spacing:2px;font-size:12px;font-weight:700;border-radius:4px;box-shadow:0 2px 12px rgba(0,0,0,.6);text-transform:uppercase;transition:transform .08s ease,background .15s ease;line-height:1}
-  #dc-restart-btn:hover{background:#ff507f}
-  #dc-restart-btn:active{transform:translateY(1px)}
+  #dc-restart-btn{position:fixed!important;bottom:16px!important;right:16px!important;z-index:2147483647!important;padding:10px 18px!important;background:#ff2b6d!important;color:#0a0b14!important;border:0!important;cursor:pointer!important;font-family:ui-monospace,Menlo,Consolas,monospace!important;letter-spacing:2px!important;font-size:12px!important;font-weight:700!important;border-radius:4px!important;box-shadow:0 2px 12px rgba(0,0,0,.6)!important;text-transform:uppercase!important;line-height:1!important;display:block!important;visibility:visible!important;opacity:1!important}
+  #dc-restart-btn:hover{background:#ff507f!important}
 </style>
 <script>
 (function(){
+  // 1) Kill any stale service worker from the scraped site that may be
+  // intercepting fetches with cached HTML and bypassing this worker.
+  try{
+    if('serviceWorker' in navigator){
+      navigator.serviceWorker.getRegistrations().then(function(regs){
+        if(regs.length){
+          Promise.all(regs.map(function(r){return r.unregister();})).then(function(){
+            if('caches' in window){caches.keys().then(function(ks){ks.forEach(function(k){caches.delete(k);});});}
+            if(!sessionStorage.getItem('dc-sw-killed')){
+              sessionStorage.setItem('dc-sw-killed','1');
+              location.reload();
+            }
+          });
+        }
+      });
+    }
+  }catch(e){}
+
+  // 2) Mount the restart button, scoped to unlimited pages only (client-check).
+  if(!/^\\/unlimited(\\/|$)/.test(location.pathname))return;
   function mount(){
     if(document.getElementById('dc-restart-btn'))return;
     var b=document.createElement('button');
@@ -838,18 +857,15 @@ const RESTART_SNIPPET = `
       u.searchParams.delete('round');
       location.href=u.toString();
     });
-    // Attach to <html> so React mounting into <body> doesn't blow it away.
     (document.documentElement||document.body).appendChild(b);
   }
-  // Wait until the DOM is ready, then keep re-mounting if anything removes it.
-  if(document.readyState==='loading'){
-    document.addEventListener('DOMContentLoaded',mount);
-  }else{
-    mount();
-  }
-  new MutationObserver(function(){
-    if(!document.getElementById('dc-restart-btn'))mount();
-  }).observe(document.documentElement,{childList:true,subtree:true});
+  if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',mount);}else{mount();}
+  // Keep remounting if React/anything removes it.
+  try{
+    new MutationObserver(function(){
+      if(!document.getElementById('dc-restart-btn'))mount();
+    }).observe(document.documentElement,{childList:true,subtree:true});
+  }catch(e){}
 })();
 </script>
 `;
@@ -872,22 +888,28 @@ export default {
 
     const assetResp = await env.ASSETS.fetch(request);
 
-    // Inject the RESTART RUN button into unlimited pages only. We read the
-    // HTML body as text and splice the snippet in before </head> — simpler
-    // and more reliable than HTMLRewriter against the assets binding.
-    const isUnlimitedPage = url.pathname.startsWith("/unlimited");
+    // Inject on EVERY HTML page: the snippet both kills any stale service
+    // worker (which was serving cached HTML and bypassing this worker) and
+    // mounts the RESTART RUN button when the page is /unlimited/*. The
+    // client-side script scopes the button; the SW killer always runs.
     const contentType = assetResp.headers.get("content-type") || "";
-    const isHtml = contentType.includes("text/html") || url.pathname.endsWith("/") || url.pathname.endsWith(".html");
-    if (isUnlimitedPage && isHtml && assetResp.ok) {
+    const looksHtml = contentType.includes("text/html")
+      || url.pathname.endsWith("/")
+      || url.pathname.endsWith(".html")
+      || !/\.[a-z0-9]{1,5}$/i.test(url.pathname);
+    if (looksHtml && assetResp.ok) {
       const html = await assetResp.text();
-      const injected = html.includes("</head>")
-        ? html.replace("</head>", RESTART_SNIPPET + "</head>")
-        : RESTART_SNIPPET + html;
-      const headers = new Headers(assetResp.headers);
-      headers.set("content-type", "text/html; charset=utf-8");
-      headers.delete("content-length");         // size changed
-      headers.delete("content-encoding");       // we served uncompressed
-      return new Response(injected, { status: assetResp.status, headers });
+      if (html.includes("</head>") || /<html[^>]*>/i.test(html)) {
+        const injected = html.includes("</head>")
+          ? html.replace("</head>", RESTART_SNIPPET + "</head>")
+          : html.replace(/(<html[^>]*>)/i, "$1<head>" + RESTART_SNIPPET + "</head>");
+        const headers = new Headers(assetResp.headers);
+        headers.set("content-type", "text/html; charset=utf-8");
+        headers.set("cache-control", "no-store");  // don't let the browser cache stale injected HTML
+        headers.delete("content-length");
+        headers.delete("content-encoding");
+        return new Response(injected, { status: assetResp.status, headers });
+      }
     }
     return assetResp;
   },

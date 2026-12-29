@@ -355,7 +355,7 @@ async function handleApi(request, env, path) {
   if (method === "POST" && path === "/api/guess") {
     const body = await request.json().catch(() => ({}));
     const puzzle = await getPuzzleForDate(env, body.date || todayISO());
-    const prompt = puzzle.prompts.find(p => p.id === body.promptId);
+    const prompt = puzzle.prompts.find(p => p.id === (body.promptId || body.round));
     if (!prompt) return json({ error: "unknown prompt" }, 400);
     return json(gradeGuess(prompt, body.guess));
   }
@@ -374,10 +374,10 @@ async function handleApi(request, env, path) {
   if (method === "POST" && path === "/api/submit") {
     const body = await request.json().catch(() => ({}));
     const puzzle = await getPuzzleForDate(env, body.date || todayISO());
-    let prompt = puzzle.prompts.find(p => p.id === body.promptId);
+    let prompt = puzzle.prompts.find(p => p.id === (body.promptId || body.round));
     if (!prompt) {
       const bank = await fetchFromRepo(env, "data/unlimited/bank.json").catch(() => null);
-      prompt = bank?.prompts?.find(p => p.id === body.promptId);
+      prompt = bank?.prompts?.find(p => p.id === (body.promptId || body.round));
     }
     if (!prompt) return json({ accepted: false, rejectionReason: "unknown-prompt" });
     return json(toSubmitResponse(gradeGuess(prompt, body.answer || body.guess)));
@@ -511,13 +511,13 @@ async function handleApi(request, env, path) {
     if (method === "POST" && action === "submit") {
       const body = await request.json().catch(() => ({}));
       const puzzle = await puzzleForDive(diveId || body.date);
-      let prompt = puzzle.prompts.find(p => p.id === body.promptId);
+      let prompt = puzzle.prompts.find(p => p.id === (body.promptId || body.round));
       // Fall back to the full bank: the client may be using its own dive-id
       // numbering that doesn't line up with the seed we used to pick prompts.
       // Prompt ids in the bank are globally unique, so look it up directly.
       if (!prompt) {
         const bank = await fetchFromRepo(env, "data/unlimited/bank.json").catch(() => null);
-        prompt = bank?.prompts?.find(p => p.id === body.promptId);
+        prompt = bank?.prompts?.find(p => p.id === (body.promptId || body.round));
       }
       if (!prompt) return json({ accepted: false, rejectionReason: "unknown-prompt" });
       return json(toSubmitResponse(gradeGuess(prompt, body.answer || body.guess)));
@@ -703,10 +703,10 @@ async function handleApi(request, env, path) {
     if (method === "POST" && action === "submit") {
       const body = await request.json().catch(() => ({}));
       const puzzle = await packPuzzleForDive(diveIdPart || body.date);
-      let prompt = puzzle.prompts.find(p => p.id === body.promptId);
+      let prompt = puzzle.prompts.find(p => p.id === (body.promptId || body.round));
       if (!prompt) {
         const bank = await fetchFromRepo(env, "data/unlimited/bank.json").catch(() => null);
-        prompt = bank?.prompts?.find(p => p.id === body.promptId);
+        prompt = bank?.prompts?.find(p => p.id === (body.promptId || body.round));
       }
       if (!prompt) return json({ accepted: false, rejectionReason: "unknown-prompt" });
       return json(toSubmitResponse(gradeGuess(prompt, body.answer || body.guess)));

@@ -444,8 +444,14 @@ async function handleApi(request, env, path) {
       }
     }
 
-    // Resolve the puzzle for this dive id. Dates stay deterministic; non-date
-    // ids map to a random seed (same id → same puzzle, so reloads are stable).
+    // Resolve the puzzle for this dive id.
+    //   - Date-format ids (archive mode): deterministic → same date always
+    //     gives the same 7 prompts, so past days are replayable.
+    //   - Non-date ids (unlimited mode): fresh random seed each call, so
+    //     "replay" / navigating back to a dive gives a new puzzle instead
+    //     of the same one. Submit works regardless because the submit
+    //     handler falls back to the full bank when the dive puzzle doesn't
+    //     have the prompt the client is asking about.
     async function puzzleForDive(id) {
       const bank = await fetchFromRepo(env, "data/unlimited/bank.json").catch(() => null);
       const prompts = (bank && bank.prompts && bank.prompts.length >= 7)
@@ -453,11 +459,11 @@ async function handleApi(request, env, path) {
         : SEED_PUZZLE_FALLBACK(todayISO()).prompts;
       const isDate = /^\d{4}-\d{2}-\d{2}$/.test(id || "");
       const date = isDate ? id : todayISO();
-      const seed = isDate ? dayNumberFor(date) : hashString(id || "today");
+      const seed = isDate ? dayNumberFor(date) : Math.floor(Math.random() * 1e9);
       return {
         date,
         dayNumber: dayNumberFor(date),
-        revision: `${kind}-${game}-${id || date}`,
+        revision: `${kind}-${game}-${id || date}-${seed}`,
         prompts: pickDeterministic(prompts, 7, seed),
       };
     }
@@ -642,22 +648,22 @@ async function handleApi(request, env, path) {
     }
 
     // Resolve a puzzle for this pack's bank (pre-filtered to theme).
+    // Same rules as unlimited: dates are deterministic (archive-style),
+    // non-date ids randomize each call for fresh replays.
     async function packPuzzleForDive(id) {
       const bank = await fetchFromRepo(env, "data/unlimited/bank.json").catch(() => ({ prompts: [] }));
       let pool = filterBankByTerms(bank, pack.terms);
       if (pool.length < 7) {
-        // Not enough on-theme prompts yet — top up from the full bank so
-        // play works even on day 1 of a fresh pack.
         pool = pool.concat(bank.prompts || []);
       }
       if (pool.length < 7) pool = SEED_PUZZLE_FALLBACK(todayISO()).prompts;
       const isDate = /^\d{4}-\d{2}-\d{2}$/.test(id || "");
       const date = isDate ? id : todayISO();
-      const seed = isDate ? dayNumberFor(date) : hashString(`${slug}-${id || "today"}`);
+      const seed = isDate ? dayNumberFor(date) : Math.floor(Math.random() * 1e9);
       return {
         date,
         dayNumber: dayNumberFor(date),
-        revision: `pack-${slug}-${id || date}`,
+        revision: `pack-${slug}-${id || date}-${seed}`,
         prompts: pickDeterministic(pool, 7, seed),
       };
     }

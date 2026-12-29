@@ -361,15 +361,24 @@ async function handleApi(request, env, path) {
   }
 
   if (method === "POST" && path === "/api/today/complete") {
-    return json({ ok: true, date: todayISO() });
+    const body = await request.json().catch(() => ({}));
+    const score = Number(body.score || 0);
+    return json({
+      ok: true,
+      date: todayISO(),
+      betterThan: Math.min(0.99, score / 700),
+      dist: [0.08, 0.14, 0.18, 0.2, 0.16, 0.1, 0.07, 0.04, 0.02, 0.01],
+    });
   }
 
   if (method === "POST" && path === "/api/submit") {
-    // Shape the real client expects: { accepted, tier, answer?, displayAnswer?,
-    // score?, quip? }. accepted=true means they hit a real answer.
     const body = await request.json().catch(() => ({}));
     const puzzle = await getPuzzleForDate(env, body.date || todayISO());
-    const prompt = puzzle.prompts.find(p => p.id === body.promptId);
+    let prompt = puzzle.prompts.find(p => p.id === body.promptId);
+    if (!prompt) {
+      const bank = await fetchFromRepo(env, "data/unlimited/bank.json").catch(() => null);
+      prompt = bank?.prompts?.find(p => p.id === body.promptId);
+    }
     if (!prompt) return json({ accepted: false, rejectionReason: "unknown-prompt" });
     return json(toSubmitResponse(gradeGuess(prompt, body.answer || body.guess)));
   }
@@ -502,18 +511,31 @@ async function handleApi(request, env, path) {
     if (method === "POST" && action === "submit") {
       const body = await request.json().catch(() => ({}));
       const puzzle = await puzzleForDive(diveId || body.date);
-      const prompt = puzzle.prompts.find(p => p.id === body.promptId);
+      let prompt = puzzle.prompts.find(p => p.id === body.promptId);
+      // Fall back to the full bank: the client may be using its own dive-id
+      // numbering that doesn't line up with the seed we used to pick prompts.
+      // Prompt ids in the bank are globally unique, so look it up directly.
+      if (!prompt) {
+        const bank = await fetchFromRepo(env, "data/unlimited/bank.json").catch(() => null);
+        prompt = bank?.prompts?.find(p => p.id === body.promptId);
+      }
       if (!prompt) return json({ accepted: false, rejectionReason: "unknown-prompt" });
       return json(toSubmitResponse(gradeGuess(prompt, body.answer || body.guess)));
     }
 
-    // Reveal: /api/unlimited/classic/<diveId>/reveal?round=N
+    // Reveal: /api/unlimited/classic/<diveId>/reveal?round=N[&promptId=X]
     if (method === "GET" && action === "reveal") {
       const round = Number(url.searchParams.get("round") || 0);
+      const promptIdParam = url.searchParams.get("promptId");
       const puzzle = await puzzleForDive(diveId);
-      const prompt = puzzle.prompts[round];
+      let prompt = promptIdParam
+        ? puzzle.prompts.find(p => p.id === promptIdParam)
+        : puzzle.prompts[round];
+      if (!prompt) {
+        const bank = await fetchFromRepo(env, "data/unlimited/bank.json").catch(() => null);
+        if (promptIdParam) prompt = bank?.prompts?.find(p => p.id === promptIdParam);
+      }
       if (!prompt) return json({ error: "unknown round" }, 400);
-      // Top answers sorted easiest → rarest, capped at 20.
       const answers = Object.entries(prompt.answers || {})
         .sort((a, b) => a[1] - b[1])
         .slice(0, 20)
@@ -587,19 +609,32 @@ async function handleApi(request, env, path) {
   //   POST /api/packs/<slug>/<diveId>/complete        -> end-of-run
   //   POST /api/packs/<slug>/unlock                   -> ack (already unlocked)
 
-  const packDiveMatch = path.match(/^\/api\/packs\/([a-z0-9-]+)(?:\/([^/]+))?(?:\/(submit|reveal|complete|unlock))?$/);
-  if (packDiveMatch) {
-    const [, slug, diveIdPart, action] = packDiveMatch;
+  // Parse /api/packs/... by segments, same way we handle unlimited. Shapes:
+  //   /api/packs/<slug>                      -> catalog
+  //   /api/packs/<slug>/<diveId>             -> dive content
+  //   /api/packs/<slug>/<diveId>/<action>    -> action (submit/reveal/complete)
+  //   /api/packs/<slug>/unlock               -> unlock ack
+  const PACK_ACTIONS = new Set(["submit", "reveal", "complete", "unlock"]);
+  const packSegs = path.split("/").filter(Boolean);
+  const isPackApi = packSegs[0] === "api" && packSegs[1] === "packs" && packSegs[2];
+  if (isPackApi) {
+    const slug = packSegs[2];
+    let diveIdPart, action;
+    const packAfter = packSegs.slice(3);
+    if (packAfter.length === 1) {
+      // either /<diveId> or /<action> (like unlock)
+      if (PACK_ACTIONS.has(packAfter[0])) action = packAfter[0];
+      else diveIdPart = packAfter[0];
+    } else if (packAfter.length === 2) {
+      diveIdPart = packAfter[0];
+      action = packAfter[1];
+    }
+
     const pack = PACKS[slug];
     if (!pack) return json({ error: "unknown pack" }, 404);
 
     // Unlock is a no-op (every pack is free in this private build).
     if (method === "POST" && action === "unlock") {
-      return json({ ok: true, slug, unlocked: true });
-    }
-    // Also allow /api/packs/<slug>/unlock (no diveId) — handled by diveIdPart
-    // being "unlock" when the second slot is literally the unlock verb.
-    if (method === "POST" && diveIdPart === "unlock" && !action) {
       return json({ ok: true, slug, unlocked: true });
     }
 
@@ -668,16 +703,28 @@ async function handleApi(request, env, path) {
     if (method === "POST" && action === "submit") {
       const body = await request.json().catch(() => ({}));
       const puzzle = await packPuzzleForDive(diveIdPart || body.date);
-      const prompt = puzzle.prompts.find(p => p.id === body.promptId);
+      let prompt = puzzle.prompts.find(p => p.id === body.promptId);
+      if (!prompt) {
+        const bank = await fetchFromRepo(env, "data/unlimited/bank.json").catch(() => null);
+        prompt = bank?.prompts?.find(p => p.id === body.promptId);
+      }
       if (!prompt) return json({ accepted: false, rejectionReason: "unknown-prompt" });
       return json(toSubmitResponse(gradeGuess(prompt, body.answer || body.guess)));
     }
 
-    // Reveal round answers
+    // Reveal round answers. The round can refer to a prompt in a dive-specific
+    // puzzle, or via a promptId query param when the client wants a direct lookup.
     if (method === "GET" && action === "reveal") {
       const round = Number(url.searchParams.get("round") || 0);
+      const promptIdParam = url.searchParams.get("promptId");
       const puzzle = await packPuzzleForDive(diveIdPart);
-      const prompt = puzzle.prompts[round];
+      let prompt = promptIdParam
+        ? puzzle.prompts.find(p => p.id === promptIdParam)
+        : puzzle.prompts[round];
+      if (!prompt) {
+        const bank = await fetchFromRepo(env, "data/unlimited/bank.json").catch(() => null);
+        if (promptIdParam) prompt = bank?.prompts?.find(p => p.id === promptIdParam);
+      }
       if (!prompt) return json({ error: "unknown round" }, 400);
       const answers = Object.entries(prompt.answers || {})
         .sort((a, b) => a[1] - b[1])

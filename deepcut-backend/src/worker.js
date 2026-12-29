@@ -809,8 +809,24 @@ async function handleApi(request, env, path) {
 // re-adds it if something removes it.
 const RESTART_SNIPPET = `
 <style>
-  #dc-restart-btn{position:fixed!important;bottom:16px!important;right:16px!important;z-index:2147483647!important;padding:10px 18px!important;background:#ff2b6d!important;color:#0a0b14!important;border:0!important;cursor:pointer!important;font-family:ui-monospace,Menlo,Consolas,monospace!important;letter-spacing:2px!important;font-size:12px!important;font-weight:700!important;border-radius:4px!important;box-shadow:0 2px 12px rgba(0,0,0,.6)!important;text-transform:uppercase!important;line-height:1!important;display:block!important;visibility:visible!important;opacity:1!important}
-  #dc-restart-btn:hover{background:#ff507f!important}
+  #dc-restart-btn{
+    position:fixed!important;bottom:20px!important;right:20px!important;
+    z-index:2147483647!important;
+    padding:12px 20px!important;
+    background:#ff2b6d!important;color:#0a0b14!important;
+    border:2px solid #ff2b6d!important;border-radius:0!important;
+    cursor:pointer!important;
+    font-family:'VT323','Courier New',ui-monospace,monospace!important;
+    letter-spacing:3px!important;
+    font-size:18px!important;font-weight:400!important;
+    line-height:1!important;text-transform:uppercase!important;
+    box-shadow:0 0 0 2px #0a0b14,0 0 0 4px #ff2b6d,0 4px 16px rgba(255,43,109,.4)!important;
+    display:block!important;visibility:visible!important;opacity:1!important;
+    transition:transform .08s ease,background .15s ease!important;
+    image-rendering:pixelated!important;
+  }
+  #dc-restart-btn:hover{background:#ff507f!important;border-color:#ff507f!important}
+  #dc-restart-btn:active{transform:translateY(2px)!important}
 </style>
 <script>
 (function(){
@@ -832,7 +848,7 @@ const RESTART_SNIPPET = `
     }
   }catch(e){}
 
-  // 2) Mount the restart button, scoped to unlimited pages only (client-check).
+  // 2) Mount the restart button, scoped to unlimited pages only.
   if(!/^\\/unlimited(\\/|$)/.test(location.pathname))return;
   function mount(){
     if(document.getElementById('dc-restart-btn'))return;
@@ -840,27 +856,33 @@ const RESTART_SNIPPET = `
     b.id='dc-restart-btn';
     b.type='button';
     b.title='Clear this run and start a fresh dive';
-    b.textContent='\\u21bb RESTART RUN';
+    b.textContent='\\u25b6 RESTART';
     b.addEventListener('click',function(){
       if(!confirm('Restart this dive with a fresh set of prompts?'))return;
       try{
+        // Keep ONLY these settings — nuke everything else so no stale run state survives.
+        var KEEP=/contrast|volume|sound|mute|theme|setting|preference|consent/i;
         var toKill=[];
         for(var i=0;i<localStorage.length;i++){
           var k=localStorage.key(i);
-          if(/run|round|dive|game|answer|score|progress|stats|history/i.test(k))toKill.push(k);
+          if(!KEEP.test(k))toKill.push(k);
         }
         toKill.forEach(function(k){localStorage.removeItem(k);});
         sessionStorage.clear();
+        // Nuke all cookies for this host too — the client might use them for session state.
+        document.cookie.split(';').forEach(function(c){
+          var n=c.split('=')[0].trim();
+          if(n)document.cookie=n+'=;expires=Thu,01 Jan 1970 00:00:00 GMT;path=/';
+        });
       }catch(e){}
-      var u=new URL(location.href);
-      u.searchParams.delete('game');
-      u.searchParams.delete('round');
-      location.href=u.toString();
+      // Force a hard-reload with cache-bust so we actually hit the server fresh.
+      var u=new URL(location.origin+location.pathname);
+      u.searchParams.set('_fresh',Date.now());
+      location.replace(u.toString());
     });
     (document.documentElement||document.body).appendChild(b);
   }
   if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',mount);}else{mount();}
-  // Keep remounting if React/anything removes it.
   try{
     new MutationObserver(function(){
       if(!document.getElementById('dc-restart-btn'))mount();

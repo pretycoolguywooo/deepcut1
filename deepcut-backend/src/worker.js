@@ -854,12 +854,6 @@ const RESTART_SNIPPET = `
 </script>
 `;
 
-class RestartButtonInjector {
-  element(el) {
-    el.append(RESTART_SNIPPET, { html: true });
-  }
-}
-
 // Entry point.
 
 export default {
@@ -877,14 +871,23 @@ export default {
     if (!env.ASSETS) return new Response("no assets configured", { status: 500 });
 
     const assetResp = await env.ASSETS.fetch(request);
-    // Inject the RESTART RUN button into unlimited pages only. Attached to
-    // <head> so it's present before React mounts <body>.
+
+    // Inject the RESTART RUN button into unlimited pages only. We read the
+    // HTML body as text and splice the snippet in before </head> — simpler
+    // and more reliable than HTMLRewriter against the assets binding.
     const isUnlimitedPage = url.pathname.startsWith("/unlimited");
     const contentType = assetResp.headers.get("content-type") || "";
-    if (isUnlimitedPage && contentType.includes("text/html")) {
-      return new HTMLRewriter()
-        .on("head", new RestartButtonInjector())
-        .transform(assetResp);
+    const isHtml = contentType.includes("text/html") || url.pathname.endsWith("/") || url.pathname.endsWith(".html");
+    if (isUnlimitedPage && isHtml && assetResp.ok) {
+      const html = await assetResp.text();
+      const injected = html.includes("</head>")
+        ? html.replace("</head>", RESTART_SNIPPET + "</head>")
+        : RESTART_SNIPPET + html;
+      const headers = new Headers(assetResp.headers);
+      headers.set("content-type", "text/html; charset=utf-8");
+      headers.delete("content-length");         // size changed
+      headers.delete("content-encoding");       // we served uncompressed
+      return new Response(injected, { status: assetResp.status, headers });
     }
     return assetResp;
   },

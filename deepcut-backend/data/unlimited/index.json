@@ -1,5 +1,5 @@
 {
-  "revision": "2026-12-29T17:39:57Z",
+  "revision": "2026-12-30T03:44:21Z",
   "prompts": [
     {
       "id": "u-a-citrus-fruit",
@@ -10650,6 +10650,291 @@
       "id": "u-a-city-or-town-with-cat-rat-bat-hen-owl-or-bee-spelled-in-a-row-in-its-name",
       "text": "A city or town with CAT, RAT, BAT, HEN, OWL or BEE spelled in a row in its name",
       "part": 86
+    },
+    {
+      "id": "u-an-animal-whose-name-has-exactly-three-or-four-letters",
+      "text": "An animal whose name has exactly three or four letters",
+      "part": 86
+    },
+    {
+      "id": "u-an-animal-whose-name-is-also-a-verb",
+      "text": "An animal whose name is also a verb",
+      "part": 86
+    },
+    {
+      "id": "u-an-animal-whose-name-has-the-letter-o-in-it-at-least-twice",
+      "text": "An animal whose name has the letter O in it at least twice",
+      "part": 86
+    },
+    {
+      "id": "u-an-animal-whose-name-ends-in-the-letter-t",
+      "text": "An animal whose name ends in the letter T",
+      "part": 86
+    },
+    {
+      "id": "u-a-four-legged-animal-whose-name-starts-with-the-letter-s",
+      "text": "A four-legged animal whose name starts with the letter S",
+      "part": 86
+    },
+    {
+      "id": "u-a-fruit-whose-name-ends-in-the-letter-e",
+      "text": "A fruit whose name ends in the letter E",
+      "part": 86
+    },
+    {
+      "id": "u-a-food-that-ends-in-the-letter-i",
+      "text": "A food that ends in the letter I",
+      "part": 86
+    },
+    {
+      "id": "u-a-drink-whose-name-ends-in-the-letter-e",
+      "text": "A drink whose name ends in the letter E",
+      "part": 86
+    },
+    {
+      "id": "u-a-food-or-drink-with-the-name-of-an-animal-inside-it-spelled-out-in-a-row-like-t",
+      "text": "A food or drink with the name of an animal inside it, spelled out in a row (like the ANT in cantaloupe)",
+      "part": 86
+    },
+    {
+      "id": "u-a-vegetable-whose-name-has-a-double-letter-in-it",
+      "text": "A vegetable whose name has a double letter in it",
+      "part": 86
+    },
+    {
+      "id": "u-a-food-whose-name-has-exactly-four-letters",
+      "text": "A food whose name has exactly four letters",
+      "part": 86
+    },
+    {
+      "id": "u-something-in-a-home-that-plugs-in-and-is-meant-to-get-hot",
+      "text": "Something in a home that plugs in and is meant to get hot",
+      "part": 86
+    },
+    {
+      "id": "u-something-you-might-find-in-a-bathroom-whose-name-has-a-double-letter-in-it",
+      "text": "Something you might find in a bathroom whose name has a double letter in it",
+      "part": 86
+    },
+    {
+      "id": "u-something-you-open-that-has-no-door",
+      "text": "Something you open that has no door",
+      "part": 86
+    },
+    {
+      "id": "u-an-object-that-has-teeth-a-thing-not-a-creature",
+      "text": "An object that has teeth (a thing, not a creature)",
+      "part": 86
+    },
+    {
+      "id": "u-a-body-part-that-most-people-have-exactly-two-of",
+      "text": "A body part that most people have exactly two of",
+      "part": 86
+    },
+    {
+      "id": "u-a-body-part-whose-name-is-also-a-verb",
+      "text": "A body part whose name is also a verb",
+      "part": 86
+    },
+    {
+      "id": "u-something-you-wear-whose-name-has-a-double-letter-in-it",
+      "text": "Something you wear whose name has a double letter in it",
+      "part": 86
+    },
+    {
+      "id": "u-something-that-people-wear-in-pairs-or-that-comes-as-a-pair-to-wear",
+      "text": "Something that people wear in pairs or that comes as a pair to wear",
+      "part": 86
+    },
+    {
+      "id": "u-a-sport-or-game-that-uses-a-ball-but-no-bat-racket-club-stick-or-cue",
+      "text": "A sport or game that uses a ball but no bat, racket, club, stick or cue",
+      "part": 86
+    },
+    {
+      "id": "u-a-sport-that-involves-no-ball-at-all",
+      "text": "A sport that involves no ball at all",
+      "part": 87
+    },
+    {
+      "id": "u-a-sport-or-game-whose-name-has-exactly-six-letters",
+      "text": "A sport or game whose name has exactly six letters",
+      "part": 87
+    },
+    {
+      "id": "u-a-sport-or-game-whose-name-ends-in-ing",
+      "text": "A sport or game whose name ends in ING",
+      "part": 87
+    },
+    {
+      "id": "u-something-in-a-classroom-or-office-whose-name-has-a-double-letter-in-it",
+      "text": "Something in a classroom or office whose name has a double letter in it",
+      "part": 87
+    },
+    {
+      "id": "u-something-at-school-or-in-an-office-that-is-made-of-paper-or-cardboard",
+      "text": "Something at school or in an office that is made of paper or cardboard",
+      "part": 87
+    },
+    {
+      "id": "u-a-school-or-college-subject-whose-name-ends-in-the-letter-y",
+      "text": "A school or college subject whose name ends in the letter Y",
+      "part": 87
+    },
+    {
+      "id": "u-a-word-starting-with-sun-rain-snow-or-wind-like-sunflower",
+      "text": "A word starting with SUN, RAIN, SNOW or WIND (like sunflower)",
+      "part": 87
+    },
+    {
+      "id": "u-a-word-for-a-kind-of-weather-that-also-describes-a-person-s-mood-or-personality",
+      "text": "A word for a kind of weather that also describes a person's mood or personality",
+      "part": 87
+    },
+    {
+      "id": "u-a-weather-word-with-exactly-four-letters",
+      "text": "A weather word with exactly four letters",
+      "part": 87
+    },
+    {
+      "id": "u-something-you-might-wear-carry-or-use-because-of-the-weather-whose-name-is-two-w",
+      "text": "Something you might wear, carry or use because of the weather, whose name is two words joined into one (like raincoat)",
+      "part": 87
+    },
+    {
+      "id": "u-a-country-with-a-double-letter-in-its-name",
+      "text": "A country with a double letter in its name",
+      "part": 87
+    },
+    {
+      "id": "u-a-country-whose-name-uses-only-one-of-the-vowels-a-e-i-o-u-even-if-it-repeats",
+      "text": "A country whose name uses only one of the vowels A, E, I, O, U, even if it repeats",
+      "part": 87
+    },
+    {
+      "id": "u-a-country-with-a-person-s-first-name-hiding-inside-its-name",
+      "text": "A country with a person's first name hiding inside its name",
+      "part": 87
+    },
+    {
+      "id": "u-an-african-country-whose-name-does-not-end-in-a",
+      "text": "An African country whose name does not end in A",
+      "part": 87
+    },
+    {
+      "id": "u-a-country-whose-flag-has-both-red-and-white-but-no-blue-ignoring-any-coat-of-arm",
+      "text": "A country whose flag has both red and white but no blue (ignoring any coat of arms)",
+      "part": 87
+    },
+    {
+      "id": "u-a-capital-city-that-starts-with-the-same-letter-as-its-country",
+      "text": "A capital city that starts with the same letter as its country",
+      "part": 87
+    },
+    {
+      "id": "u-a-us-state-or-state-capital-with-no-letter-a-anywhere-in-its-name",
+      "text": "A US state or state capital with no letter A anywhere in its name",
+      "part": 87
+    },
+    {
+      "id": "u-a-capital-city-of-a-country-with-exactly-six-letters-in-its-name",
+      "text": "A capital city of a country with exactly six letters in its name",
+      "part": 87
+    },
+    {
+      "id": "u-a-five-letter-word-starting-with-s-that-is-still-a-word-when-you-take-off-the-s",
+      "text": "A five-letter word starting with S that is still a word when you take off the S",
+      "part": 87
+    },
+    {
+      "id": "u-a-word-that-starts-with-a-silent-letter",
+      "text": "A word that starts with a silent letter",
+      "part": 87
+    },
+    {
+      "id": "u-a-word-that-spells-a-different-word-backwards",
+      "text": "A word that spells a different word backwards",
+      "part": 87
+    },
+    {
+      "id": "u-a-one-syllable-word-with-seven-or-more-letters",
+      "text": "A one-syllable word with seven or more letters",
+      "part": 87
+    },
+    {
+      "id": "u-a-word-with-none-of-the-vowels-a-e-i-o-u-in-it",
+      "text": "A word with none of the vowels A, E, I, O, U in it",
+      "part": 87
+    },
+    {
+      "id": "u-a-word-with-a-number-from-one-to-ten-hiding-inside-it-like-the-one-in-stone",
+      "text": "A word with a number from one to ten hiding inside it, like the ONE in stONE",
+      "part": 87
+    },
+    {
+      "id": "u-a-film-with-a-one-word-title-of-five-letters-or-fewer",
+      "text": "A film with a one-word title of five letters or fewer",
+      "part": 87
+    },
+    {
+      "id": "u-a-film-with-a-colour-in-its-title",
+      "text": "A film with a colour in its title",
+      "part": 88
+    },
+    {
+      "id": "u-a-band-or-music-act-with-a-real-place-in-its-name",
+      "text": "A band or music act with a real place in its name",
+      "part": 88
+    },
+    {
+      "id": "u-a-film-with-a-day-month-season-holiday-or-time-of-day-in-its-title",
+      "text": "A film with a day, month, season, holiday or time of day in its title",
+      "part": 88
+    },
+    {
+      "id": "u-a-musical-instrument-you-pluck-strum-or-bow",
+      "text": "A musical instrument you pluck, strum or bow",
+      "part": 88
+    },
+    {
+      "id": "u-a-film-where-most-of-the-action-happens-on-a-ship-plane-train-bus-submarine-or-s",
+      "text": "A film where most of the action happens on a ship, plane, train, bus, submarine or spacecraft",
+      "part": 88
+    },
+    {
+      "id": "u-a-bird-with-a-colour-in-its-name",
+      "text": "A bird with a colour in its name",
+      "part": 88
+    },
+    {
+      "id": "u-an-animal-that-is-naturally-black-and-white",
+      "text": "An animal that is naturally black and white",
+      "part": 88
+    },
+    {
+      "id": "u-a-tree-that-gives-people-something-to-eat-or-drink",
+      "text": "A tree that gives people something to eat or drink",
+      "part": 88
+    },
+    {
+      "id": "u-a-job-whose-name-does-not-end-in-er-or-or-ist",
+      "text": "A job whose name does not end in ER, OR or IST",
+      "part": 88
+    },
+    {
+      "id": "u-a-job-title-that-is-also-a-common-surname",
+      "text": "A job title that is also a common surname",
+      "part": 88
+    },
+    {
+      "id": "u-a-vehicle-or-way-of-getting-around-that-has-wheels-blades-or-a-hull-but-no-engin",
+      "text": "A vehicle or way of getting around that has wheels, blades or a hull but no engine or motor",
+      "part": 88
+    },
+    {
+      "id": "u-something-you-can-travel-in-or-on-that-has-five-letters-or-fewer",
+      "text": "Something you can travel in or on that has five letters or fewer",
+      "part": 88
     }
   ]
 }
